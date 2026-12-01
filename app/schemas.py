@@ -1,0 +1,77 @@
+"""Validated HTTP and model payload schemas."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class Category(StrEnum):
+    BILLING = "billing"
+    BUG = "bug"
+    HOW_TO = "how_to"
+    ACCOUNT = "account"
+    FEATURE_REQUEST = "feature_request"
+    OTHER = "other"
+
+
+class Urgency(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class TicketRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+    id: str = "unknown"
+    subject: str = Field(default="", max_length=500)
+    body: str = Field(default="", max_length=20_000)
+    customer_tier: str = Field(default="standard", max_length=80)
+
+
+class TriageResponse(BaseModel):
+    category: Category
+    secondary_categories: list[Category] = Field(default_factory=list)
+    urgency: Urgency
+    sentiment: Literal["positive", "neutral", "negative"]
+    language: str = Field(min_length=2, max_length=35)
+    summary: str = Field(min_length=1, max_length=240)
+    needs_human: bool = False
+
+    @model_validator(mode="after")
+    def normalize_summary_and_secondary_categories(self) -> TriageResponse:
+        self.summary = " ".join(self.summary.split())
+        self.secondary_categories = list(
+            dict.fromkeys(
+                category for category in self.secondary_categories if category != self.category
+            )
+        )
+        return self
+
+
+class Claim(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+    article_ids: list[str] = Field(min_length=1)
+
+
+class ReplyDraft(BaseModel):
+    answerable: bool
+    claims: list[Claim] = Field(default_factory=list)
+    follow_up_question: str = Field(default="", max_length=300)
+
+    @model_validator(mode="after")
+    def require_cited_claims_when_answerable(self) -> ReplyDraft:
+        if self.answerable and not self.claims:
+            raise ValueError("An answerable draft must contain at least one cited claim")
+        return self
+
+
+class ReplyResponse(BaseModel):
+    answerable: bool
+    reply: str
+    citations: list[str] = Field(default_factory=list)
+    needs_human: bool = False
