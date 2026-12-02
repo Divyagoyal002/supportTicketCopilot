@@ -1,0 +1,278 @@
+"""Triage, retrieval, grounded drafting, request cache, and model-call controls."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import time
+from dataclasses import dataclass
+
+from pydantic import ValidationError
+
+from app.models import ModelClient, ModelError, ModelResult, Task
+from app.redaction import RedactedText, redact_pii
+from app.retrieval import HybridRetriever
+from app.schemas import Category, ReplyDraft, ReplyResponse, TicketRequest, TriageResponse, Urgency
+from app.settings import Settings
+
+logger = logging.getLogger(__name__)
+ESCALATION_TEXT = (
+    "I’m sorry, but I can’t find reliable help-centre guidance for this yet. "
+    "I’ll connect you with a support agent."
+)
+
+
+@dataclass(frozen=True)
+class PreparedTicket:
+    subject: str
+    body: str
+    replacements: dict[str, str]
+
+    @classmethod
+    def from_ticket(cls, ticket: TicketRequest) -> PreparedTicket:
+        subject_result = redact_pii(ticket.subject)
+        body_result = redact_pii(ticket.body)
+        subject, subject_map = _namespace_replacements(subject_result, "SUBJECT")
+        body, body_map = _namespace_replacements(body_result, "BODY")
+        return cls(subject, body, subject_map | body_map)
+
+    def restore(self, text: str) -> str:
+        for placeholder, original in self.replacements.items():
+            text = text.replace(placeholder, original)
+        return text
+
+
+def _namespace_replacements(result: RedactedText, namespace: str) -> tuple[str, dict[str, str]]:
+    value = result.text
+    mapping: dict[str, str] = {}
+    for placeholder, original in result.replacements.items():
+        namespaced = placeholder[:-1].replace("[", f"[{namespace}_", 1) + "]"
+        value = value.replace(placeholder, namespaced)
+        mapping[namespaced] = original
+    return value, mapping
+
+
+class RequestCache:
+    def __init__(self, ttl_seconds: int, max_entries: int) -> None:
+        self._ttl = ttl_seconds
+        self._max_entries = max_entries
+        self._items: dict[str, tuple[float, str]] = {}
+        self._lock = asyncio.Lock()
+
+    @staticmethod
+    def _key(operation: str, payload: dict[str, object]) -> str:
+        material = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(f"{operation}:{material}".encode()).hexdigest()
+
+    async def get(self, operation: str, payload: dict[str, object]) -> str | None:
+        if self._ttl == 0:
+            return None
+        key = self._key(operation, payload)
+        async with self._lock:
+            item = self._items.get(key)
+            if item is None:
+                return None
+            expires_at, value = item
+            if expires_at <= time.monotonic():
+                del self._items[key]
+                return None
+            return value
+
+    async def set(self, operation: str, payload: dict[str, object], value: str) -> None:
+        if self._ttl == 0:
+            return
+        key = self._key(operation, payload)
+        async with self._lock:
+            expired = [
+                cache_key
+                for cache_key, (expires, _) in self._items.items()
+                if expires <= time.monotonic()
+            ]
+            for cache_key in expired:
+                del self._items[cache_key]
+            if len(self._items) >= self._max_entries:
+                oldest = min(self._items, key=lambda cache_key: self._items[cache_key][0])
+                del self._items[oldest]
+            self._items[key] = (time.monotonic() + self._ttl, value)
+
+
+class SupportService:
+    def __init__(
+        self,
+        model: ModelClient,
+        retriever: HybridRetriever,
+        settings: Settings,
+    ) -> None:
+        self._model = model
+        self._retriever = retriever
+        self._settings = settings
+        self._semaphore = asyncio.Semaphore(settings.model_max_concurrency)
+        self._cache = RequestCache(settings.cache_ttl_seconds, settings.cache_max_entries)
+        self.total_input_tokens = 0
+        self.total_output_tokens = 0
+
+    async def _call_model(
+        self, task: Task, payload: dict[str, object], error: str | None = None
+    ) -> ModelResult:
+        async with self._semaphore:
+            result = await self._model.complete(task, payload, error)
+        self.total_input_tokens += result.input_tokens
+        self.total_output_tokens += result.output_tokens
+        return result
+
+    def _log_request(
+        self,
+        event: str,
+        started: float,
+        cache_hit: bool,
+        input_tokens: int,
+        output_tokens: int,
+    ) -> None:
+        cost = (
+            input_tokens * self._settings.cost_per_million_input_tokens_usd
+            + output_tokens * self._settings.cost_per_million_output_tokens_usd
+        ) / 1_000_000
+        logger.info(
+            event,
+            extra={
+                "event": event,
+                "cache_hit": cache_hit,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cost_usd": round(cost, 8),
+            },
+        )
+
+    async def triage(self, ticket: TicketRequest) -> TriageResponse:
+        started = time.perf_counter()
+        prepared = PreparedTicket.from_ticket(ticket)
+        payload: dict[str, object] = {
+            "subject": prepared.subject,
+            "body": prepared.body,
+            "customer_tier": ticket.customer_tier,
+        }
+        cached = await self._cache.get("triage", payload)
+        if cached is not None:
+            cached_result = TriageResponse.model_validate_json(cached)
+            self._log_request("triage_complete", started, True, 0, 0)
+            return cached_result
+        if not prepared.subject.strip() and not prepared.body.strip():
+            empty_result = TriageResponse(
+                category=Category.OTHER,
+                urgency=Urgency.LOW,
+                sentiment="neutral",
+                language="unknown",
+                summary="The ticket is empty and needs more information.",
+                needs_human=True,
+            )
+            await self._cache.set("triage", payload, empty_result.model_dump_json())
+            self._log_request("triage_complete", started, False, 0, 0)
+            return empty_result
+
+        input_tokens = output_tokens = 0
+        validation_error: str | None = None
+        result: TriageResponse | None = None
+        for attempt in range(2):
+            try:
+                model_result = await self._call_model("triage", payload, validation_error)
+                input_tokens += model_result.input_tokens
+                output_tokens += model_result.output_tokens
+                result = TriageResponse.model_validate_json(model_result.content)
+                break
+            except ValidationError as exc:
+                validation_error = str(exc)
+                if attempt == 1:
+                    logger.warning("triage_schema_fallback", extra={"event": "schema_fallback"})
+            except (ModelError, TimeoutError):
+                logger.warning("triage_provider_fallback", extra={"event": "provider_fallback"})
+                break
+        if result is None:
+            result = TriageResponse(
+                category=Category.OTHER,
+                urgency=Urgency.MEDIUM,
+                sentiment="neutral",
+                language="unknown",
+                summary="The ticket needs review because automatic triage was unavailable.",
+                needs_human=True,
+            )
+        await self._cache.set("triage", payload, result.model_dump_json())
+        self._log_request("triage_complete", started, False, input_tokens, output_tokens)
+        return result
+
+    async def reply(self, ticket: TicketRequest) -> ReplyResponse:
+        started = time.perf_counter()
+        prepared = PreparedTicket.from_ticket(ticket)
+        query = f"{prepared.subject}\n{prepared.body}".strip()
+        matches, confidence = self._retriever.search(query, self._settings.retrieval_top_k)
+        if not query or confidence < self._settings.retrieval_confidence_threshold:
+            self._log_request("reply_escalated", started, False, 0, 0)
+            return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
+
+        chunks = [
+            {
+                "article_id": result.chunk.article_id,
+                "title": result.chunk.title,
+                "heading": result.chunk.heading,
+                "evidence": result.chunk.evidence,
+                "text": result.chunk.text,
+            }
+            for result in matches
+        ]
+        payload: dict[str, object] = {
+            "subject": prepared.subject,
+            "body": prepared.body,
+            "chunks": chunks,
+            "confidence": round(confidence, 4),
+        }
+        cached = await self._cache.get("reply", payload)
+        if cached is not None:
+            draft = ReplyDraft.model_validate_json(cached)
+            response = self._render_draft(draft, {chunk["article_id"] for chunk in chunks})
+            response.reply = prepared.restore(response.reply)
+            self._log_request("reply_complete", started, True, 0, 0)
+            return response
+
+        input_tokens = output_tokens = 0
+        try:
+            model_result = await self._call_model("reply", payload)
+            input_tokens = model_result.input_tokens
+            output_tokens = model_result.output_tokens
+            draft = ReplyDraft.model_validate_json(model_result.content)
+            allowed_ids = {str(chunk["article_id"]) for chunk in chunks}
+            response = self._render_draft(draft, allowed_ids)
+        except (ModelError, TimeoutError, ValidationError, ValueError):
+            logger.warning("reply_provider_fallback", extra={"event": "reply_fallback"})
+            response = ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
+            draft = ReplyDraft(answerable=False)
+
+        await self._cache.set("reply", payload, draft.model_dump_json())
+        response.reply = prepared.restore(response.reply)
+        self._log_request("reply_complete", started, False, input_tokens, output_tokens)
+        return response
+
+    @staticmethod
+    def _render_draft(draft: ReplyDraft, allowed_ids: set[str]) -> ReplyResponse:
+        if not draft.answerable:
+            return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
+        lines: list[str] = []
+        citations: list[str] = []
+        for claim in draft.claims:
+            deduplicated = list(dict.fromkeys(claim.article_ids))
+            if not deduplicated or any(
+                article_id not in allowed_ids for article_id in deduplicated
+            ):
+                raise ValueError("Draft cited an article that was not retrieved")
+            citations.extend(deduplicated)
+            lines.append(
+                f"{claim.text} " + " ".join(f"[{article_id}]" for article_id in deduplicated)
+            )
+        if draft.follow_up_question:
+            lines.append(draft.follow_up_question)
+        return ReplyResponse(
+            answerable=True,
+            reply="\n\n".join(lines),
+            citations=list(dict.fromkeys(citations)),
+        )
