@@ -50,5 +50,5 @@ async def test_request_completion_log_is_json_and_correlated(
 
     assert request_event["request_id"] == response.headers["X-Request-ID"]
     assert request_event["method"] == "GET"
-    assert request_event["path"] == "/health"
+    assert request_event["route"] == "/health"
     assert request_event["status_code"] == 200

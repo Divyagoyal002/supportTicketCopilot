@@ -74,18 +74,17 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         request_id = incoming_id if is_uuid else str(uuid.uuid4())
         token = request_id_context.set(request_id)
         started = time.perf_counter()
-        route = request.scope.get("route")
-        route_template = getattr(route, "path", "unmatched")
         try:
             response = await call_next(request)
             response.headers["X-Request-ID"] = request_id
+            route = request.scope.get("route")
             logger.log(
                 logging.ERROR if response.status_code >= 500 else logging.INFO,
                 "http_request_complete",
                 extra={
                     "event": "http_request_complete",
                     "method": request.method,
-                    "route": route_template,
+                    "route": getattr(route, "path", "unmatched"),
                     "status_code": response.status_code,
                     "latency_ms": round((time.perf_counter() - started) * 1000, 2),
                 },
@@ -93,12 +92,13 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
             return response
         except Exception as exc:
             # Provider exception text can contain ticket content, so log only its type.
+            route = request.scope.get("route")
             logger.error(
                 "http_request_failed",
                 extra={
                     "event": "http_request_failed",
                     "method": request.method,
-                    "route": route_template,
+                    "route": getattr(route, "path", "unmatched"),
                     "status_code": 500,
                     "error_type": type(exc).__name__,
                     "latency_ms": round((time.perf_counter() - started) * 1000, 2),

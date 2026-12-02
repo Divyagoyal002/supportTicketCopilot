@@ -18,7 +18,7 @@ Embedding deployment: `text-embedding-3-small`
 | Combined (90) | Reciprocal Rank Fusion (RRF) | 0.900 | 0.967 | 0.928 |
 
 Azure embedding tokens: 3370  
-Estimated embedding cost: $0.00000000 total ($0.00000000/ticket)
+Estimated embedding cost: $0.00006740 total ($0.00000075/ticket)
 
 ## Challenging-set top-1 ranking disagreements
 
@@ -33,4 +33,4 @@ Estimated embedding cost: $0.00000000 total ($0.00000000/ticket)
 Hit@k counts a ticket as found when at least one expected article appears in the top-k. MRR uses
 the rank of the first expected article. The challenge set uses paraphrases written from the same
 help-centre articles and is a stress test, not an independent measure of production performance.
-This estimate uses the configured $0.00 per-million-token rate and is not Azure billing data; set `COST_PER_MILLION_EMBEDDING_TOKENS_USD` for a provider-rate estimate.
+This estimate uses the Azure Global Standard reference rate for text-embedding-3-small ($0.02/M input tokens); actual prices vary by deployment.

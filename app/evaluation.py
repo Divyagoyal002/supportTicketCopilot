@@ -154,15 +154,19 @@ async def run_retrieval_comparison(
     total_embedding_tokens = vector.index_embedding_tokens + sum(
         result.embedding_tokens for result in vector_results
     )
-    cost = (
-        total_embedding_tokens * app_settings.cost_per_million_embedding_tokens_usd / 1_000_000
-    )
-    cost_note = (
-        "This estimate uses the configured $0.00 per-million-token rate and is not Azure "
-        "billing data; set `COST_PER_MILLION_EMBEDDING_TOKENS_USD` for a provider-rate estimate."
-        if app_settings.cost_per_million_embedding_tokens_usd == 0
-        else "This is an estimate from the configured rate, not an Azure bill."
-    )
+    embedding_rate = app_settings.effective_cost_per_million_embedding_tokens_usd
+    cost = total_embedding_tokens * embedding_rate / 1_000_000
+    if app_settings.cost_per_million_embedding_tokens_usd > 0:
+        cost_note = "This estimate uses the configured rate; it is not an Azure bill."
+    elif embedding_rate > 0:
+        cost_note = (
+            "This estimate uses the Azure Global Standard reference rate for "
+            "text-embedding-3-small ($0.02/M input tokens); actual prices vary by deployment."
+        )
+    else:
+        cost_note = (
+            "Embedding cost is unavailable until `COST_PER_MILLION_EMBEDDING_TOKENS_USD` is set."
+        )
     count = max(1, len(all_labels))
     return f"""# Retrieval comparison
 
@@ -361,9 +365,10 @@ these samples with reviewed historical tickets before making production claims.
 
 ## Limits
 
-The `local` model is a deterministic offline baseline, not a generative LLM, and reports zero
-provider tokens and cost. For a provider run, set `MODEL_BACKEND`, credentials, `MODEL_NAME`, and
-token-price settings, then rerun `make eval`. Azure quota/credits and provider latency and quality
-vary by deployment and region.
+The local model is a deterministic offline baseline, not a generative LLM. The results above are
+from the configured provider. Cost uses the documented reference rates where they match the
+configured deployments, or the `COST_PER_MILLION_*_TOKENS_USD` settings. Actual prices vary by
+deployment SKU and region; treat this as an estimate rather than a bill. Azure quota/credits,
+provider latency, and model quality also vary by deployment and region.
 """
     return report
