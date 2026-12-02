@@ -42,6 +42,8 @@ these samples with reviewed historical tickets before making production claims.
 ## Limits
 
 The default local model is a deterministic offline baseline, not a generative LLM. It reports zero
-provider tokens and cost. For a provider run, set `MODEL_BACKEND`, `MODEL_API_KEY`, `MODEL_NAME`,
-and token-price settings, then rerun `make eval`. Provider latency and quality vary by model and
-network.
+provider tokens and cost. For Azure, set `MODEL_BACKEND=azure_openai`,
+`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `MODEL_NAME`, and token-price settings, then rerun
+`make eval`. OpenRouter and other compatible providers use `MODEL_API_KEY`. Provider latency and
+quality vary by model and network. This committed report is the offline baseline, not an Azure
+evaluation run.

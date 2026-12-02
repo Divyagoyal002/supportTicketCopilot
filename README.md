@@ -1,6 +1,6 @@
 # Support Ticket Copilot
 
-A small FastAPI service that classifies support tickets and drafts replies grounded in a Markdown help centre. The default mode is an offline, deterministic baseline so the service and tests run without provider credentials or network access. A configurable OpenAI-compatible chat-completions adapter is included for model-backed runs.
+A small FastAPI service that classifies support tickets and drafts replies grounded in a Markdown help centre. The default mode is an offline, deterministic baseline so the service and tests run without provider credentials or network access. Model-backed runs support Azure OpenAI, OpenRouter, and other OpenAI-compatible endpoints.
 
 ## Setup and run
 
@@ -17,7 +17,7 @@ To run the service in Docker instead, use Docker Compose:
 
 ```sh
 cp .env.example .env
-# Edit .env and replace MODEL_API_KEY with your OpenRouter key.
+# Edit AZURE_OPENAI_ENDPOINT, MODEL_NAME, and AZURE_OPENAI_API_KEY with your Azure values.
 docker compose up --build
 ```
 
@@ -38,24 +38,33 @@ curl -X POST http://localhost:8000/triage \
 
 ## Model provider
 
-The default `MODEL_BACKEND=local` uses deterministic rules and does not call an LLM. For real model
-calls, `.env.example` configures OpenRouter's free-model router at `https://openrouter.ai/api/v1`.
-Create an OpenRouter API key and set it as `MODEL_API_KEY` in your ignored `.env` file. The model
-chain starts with `openrouter/free`, which dynamically selects an available free model, followed by
-`google/gemma-4-26b-a4b-it:free` and `liquid/lfm-3-1.7b:free`. OpenRouter tries the next model when
-the current one is unavailable or rate-limited. The comma-separated `MODEL_FALLBACK_MODELS` setting
-can change this chain; when `MODEL_BACKEND=openrouter`, the app rejects model IDs that do not end in
-`:free` (except `openrouter/free`) to avoid accidentally configuring a paid fallback.
+The default `MODEL_BACKEND=local` uses deterministic rules and does not call an LLM. The sample
+`.env.example` selects Azure OpenAI. In your ignored `.env`, set:
 
-OpenRouter currently documents a 20 requests/minute and 50 requests/day cap for free-variant models;
-failed attempts count toward the daily cap. The cap can change, so check OpenRouter's [free model
-collection](https://openrouter.ai/collections/free-models/) before relying on it. Free availability
-and model quality are not guaranteed. `openrouter/free` and the named fallback models may change or
-become unavailable. Another OpenAI-compatible endpoint can be selected with
-`MODEL_BACKEND=openai_compatible`, `MODEL_BASE_URL`, `MODEL_NAME`, and `MODEL_API_KEY`. Token rates
-can be supplied with `COST_PER_MILLION_INPUT_TOKENS_USD` and
-`COST_PER_MILLION_OUTPUT_TOKENS_USD`; they are not hard-coded because rates vary by provider/model.
-Secrets are read from environment variables or the ignored `.env` file.
+- `AZURE_OPENAI_ENDPOINT`: the endpoint shown for your Azure OpenAI resource, such as
+  `https://your-resource-name.openai.azure.com`.
+- `MODEL_NAME`: the **deployment name** you created in Azure AI Foundry / Azure OpenAI. It may
+  differ from the model family name.
+- `AZURE_OPENAI_API_KEY`: an API key for that same resource. Do not commit it or paste it into
+  tickets/logs. `MODEL_API_KEY` is reserved for OpenRouter and other compatible providers.
+
+The adapter sends chat-completions requests to the Azure v1 route
+`{endpoint}/openai/v1/chat/completions`, with the deployment name as `model` and the key in the
+`api-key` header, as documented in Microsoft's [Azure OpenAI chat REST reference](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/chat?view=rest-microsoft-foundry-2024-10-21).
+See Microsoft's [model deployment steps](https://learn.microsoft.com/en-us/azure/azure-arc/agents-tools-foundry-local/prepare-model-endpoint)
+for where to choose a chat model and copy the endpoint/key. Paste the resource base endpoint without
+`/openai/v1`; the client accepts either the base endpoint or the complete v1 base URL. Credits are
+consumed according to your Azure subscription, model, and deployment; they do not make every
+deployment free. Check [Azure free account usage](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/avoid-charges-free-account)
+and your model quota before running the full evaluation. Set
+`COST_PER_MILLION_INPUT_TOKENS_USD` and `COST_PER_MILLION_OUTPUT_TOKENS_USD` to estimate token cost
+in reports; the estimate is not an Azure bill.
+
+OpenRouter is still supported with `MODEL_BACKEND=openrouter`, `MODEL_API_KEY`, and the
+comma-separated `MODEL_FALLBACK_MODELS` list. It uses the `models` fallback request extension. For
+another OpenAI-compatible provider, use `MODEL_BACKEND=openai_compatible`, `MODEL_BASE_URL`,
+`MODEL_NAME`, and `MODEL_API_KEY`. Secrets are read from environment variables or the ignored
+`.env` file.
 
 Every model call is made through the `ModelClient` interface. Invalid triage output is retried once with the validation error; a second invalid response, provider timeout, connection error, or HTTP 429 returns a safe `needs_human` result. Calls have a timeout and share a bounded semaphore. Identical redacted requests are cached in memory.
 
@@ -90,9 +99,9 @@ make eval
 ```
 
 Without provider settings, the run measures the offline baseline and reports zero provider token
-cost. With the OpenRouter `.env` enabled, evaluation makes two model requests per labeled ticket
-(120 calls total), so it can exceed the free daily quota. See [eval_results.md](./eval_results.md)
-for the committed offline run. To force it offline even when `.env` configures OpenRouter, run
+cost. With Azure configured, evaluation makes two model requests per labeled ticket (120 calls
+total), so it consumes deployment quota and Azure credits. See [eval_results.md](./eval_results.md)
+for the committed offline run. To force it offline even when `.env` configures Azure, run
 `MODEL_BACKEND=local make eval`.
 
 ## Tests and static checks
@@ -110,7 +119,9 @@ make check
 - The groundedness metric is a weak automated check and can reward unsupported claims that happen to share words with an article.
 - Caches and the retrieval index are in memory. Restarting the process clears the cache; horizontal deployments do not share cache entries.
 - PII detection is pattern-based and cannot identify every sensitive value. Redaction does not replace access controls or retention policies.
-- OpenRouter's free tier has low, changeable quotas and is unsuitable for the scenario's 2,000 tickets/day without another provider or a paid plan. OpenRouter free endpoints may also retain prompts under the selected model/provider's policies; review those policies before sending real customer data.
-- OpenRouter retries the configured free model chain on provider errors; if every model fails, the
+- Azure model availability, regional quota, latency, and pricing depend on the resource and
+  deployment. The app uses the deployment you configure and does not automatically fail over across
+  Azure deployments.
+- OpenRouter retries its configured model chain on provider errors; if every model fails, the
   service returns a safe human-review result rather than retrying indefinitely.
 

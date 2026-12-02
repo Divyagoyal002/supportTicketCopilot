@@ -168,8 +168,8 @@ these samples with reviewed historical tickets before making production claims.
 ## Limits
 
 The `local` model is a deterministic offline baseline, not a generative LLM, and reports zero
-provider tokens and cost. For a provider run, set `MODEL_BACKEND`, `MODEL_API_KEY`, `MODEL_NAME`,
-and token-price settings, then rerun `make eval`. OpenRouter free-model quotas may limit a full
-60-ticket run, and provider latency and quality vary by model and network.
+provider tokens and cost. For a provider run, set `MODEL_BACKEND`, credentials, `MODEL_NAME`, and
+token-price settings, then rerun `make eval`. Azure quota/credits and provider latency and quality
+vary by deployment and region.
 """
     return report
