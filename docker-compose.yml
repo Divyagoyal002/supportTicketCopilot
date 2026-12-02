@@ -1,0 +1,28 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      MODEL_BACKEND: ${MODEL_BACKEND:-local}
+      MODEL_BASE_URL: ${MODEL_BASE_URL:-https://openrouter.ai/api/v1}
+      MODEL_NAME: ${MODEL_NAME:-openrouter/free}
+      MODEL_FALLBACK_MODELS: ${MODEL_FALLBACK_MODELS:-google/gemma-4-26b-a4b-it:free,liquid/lfm-3-1.7b:free}
+      MODEL_API_KEY: ${MODEL_API_KEY:-}
+      MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-15}
+      MODEL_MAX_CONCURRENCY: ${MODEL_MAX_CONCURRENCY:-8}
+      RETRIEVAL_TOP_K: ${RETRIEVAL_TOP_K:-4}
+      RETRIEVAL_CONFIDENCE_THRESHOLD: ${RETRIEVAL_CONFIDENCE_THRESHOLD:-0.12}
+      CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-300}
+      CACHE_MAX_ENTRIES: ${CACHE_MAX_ENTRIES:-512}
+      COST_PER_MILLION_INPUT_TOKENS_USD: ${COST_PER_MILLION_INPUT_TOKENS_USD:-0}
+      COST_PER_MILLION_OUTPUT_TOKENS_USD: ${COST_PER_MILLION_OUTPUT_TOKENS_USD:-0}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+      interval: 30s
+      timeout: 3s
+      retries: 3

@@ -13,6 +13,17 @@ python -m pip install -e '.[dev]'
 make run
 ```
 
+To run the service in Docker instead, use Docker Compose:
+
+```sh
+cp .env.example .env
+# Edit .env and replace MODEL_API_KEY with your OpenRouter key.
+docker compose up --build
+```
+
+Compose serves the API on `http://localhost:8000`. The `.env` file is excluded from Git and the
+image build context. Without an `.env` file, Compose uses the offline local backend.
+
 The API listens on `http://localhost:8000`; interactive docs are at `/docs`. `GET /health` checks that the service is running.
 
 Example request:
@@ -27,14 +38,31 @@ curl -X POST http://localhost:8000/triage \
 
 ## Model provider
 
-The default `MODEL_BACKEND=local` uses deterministic rules and does not call an LLM. To run against an OpenAI-compatible chat-completions service, copy `.env.example` to `.env` and set `MODEL_BACKEND=openai_compatible`, `MODEL_BASE_URL`, `MODEL_NAME`, and `MODEL_API_KEY`. Token rates can be supplied with `COST_PER_MILLION_INPUT_TOKENS_USD` and `COST_PER_MILLION_OUTPUT_TOKENS_USD`; these are intentionally not hard-coded because rates vary by provider and model. Secrets are read from environment variables or the ignored `.env` file.
+The default `MODEL_BACKEND=local` uses deterministic rules and does not call an LLM. For real model
+calls, `.env.example` configures OpenRouter's free-model router at `https://openrouter.ai/api/v1`.
+Create an OpenRouter API key and set it as `MODEL_API_KEY` in your ignored `.env` file. The model
+chain starts with `openrouter/free`, which dynamically selects an available free model, followed by
+`google/gemma-4-26b-a4b-it:free` and `liquid/lfm-3-1.7b:free`. OpenRouter tries the next model when
+the current one is unavailable or rate-limited. The comma-separated `MODEL_FALLBACK_MODELS` setting
+can change this chain; when `MODEL_BACKEND=openrouter`, the app rejects model IDs that do not end in
+`:free` (except `openrouter/free`) to avoid accidentally configuring a paid fallback.
+
+OpenRouter currently documents a 20 requests/minute and 50 requests/day cap for free-variant models;
+failed attempts count toward the daily cap. The cap can change, so check OpenRouter's [free model
+collection](https://openrouter.ai/collections/free-models/) before relying on it. Free availability
+and model quality are not guaranteed. `openrouter/free` and the named fallback models may change or
+become unavailable. Another OpenAI-compatible endpoint can be selected with
+`MODEL_BACKEND=openai_compatible`, `MODEL_BASE_URL`, `MODEL_NAME`, and `MODEL_API_KEY`. Token rates
+can be supplied with `COST_PER_MILLION_INPUT_TOKENS_USD` and
+`COST_PER_MILLION_OUTPUT_TOKENS_USD`; they are not hard-coded because rates vary by provider/model.
+Secrets are read from environment variables or the ignored `.env` file.
 
 Every model call is made through the `ModelClient` interface. Invalid triage output is retried once with the validation error; a second invalid response, provider timeout, connection error, or HTTP 429 returns a safe `needs_human` result. Calls have a timeout and share a bounded semaphore. Identical redacted requests are cached in memory.
 
 ## Architecture and decisions
 
 - `app/schemas.py` defines the request and response contracts. Enums reject invalid categories and urgencies; a response includes a primary and optional secondary category.
-- `app/redaction.py` masks email addresses, phone-like strings, and Luhn-valid card-like numbers before text reaches a model. Placeholders are request-local and restored into reply text only. Ticket text, mappings, and API keys are not logged.
+- `app/redaction.py` masks email addresses, phone-like strings, and card-like number sequences before text reaches a model. Detection is pattern-based rather than a payment-card validation check. Placeholders are request-local and restored into reply text only. Ticket text, mappings, and API keys are not logged.
 - `app/retrieval.py` reads Markdown at startup, keeps heading context, and splits each section into chunks of at most 500 whitespace-delimited words with a 60-word overlap. This is a tokenizer-free approximation (roughly 600 tokens for an average English chunk), chosen to keep setup and indexing deterministic for this small corpus.
 - Retrieval combines BM25 ranking with sparse TF-IDF cosine similarity. Both are lexical methods; the combination helps exact terms and repeated terms but does not understand arbitrary paraphrases. The confidence threshold defaults to `0.12`; below it, `/reply` escalates instead of asking a model to guess. Tune this threshold against reviewed examples before production use.
 - Reply generation receives the top four chunks by default. Model output separates factual claims and article IDs; the service rejects citations outside the retrieved set, deduplicates citations, and renders each claim with its article ID.
@@ -45,6 +73,14 @@ Every model call is made through the `ModelClient` interface. Invalid triage out
 
 No challenge zip was present in the workspace, so this repository includes 15 small synthetic Markdown articles in `kb/`, 60 synthetic tickets and gold labels in `data/tickets.jsonl` and `data/labels.jsonl`, and three adversarial tickets in `data/adversarial_tickets.jsonl`. The synthetic labels make the harness runnable, but they are not evidence of performance on real customer traffic.
 
+The offline adversarial tests demonstrate these outcomes:
+
+| Case | Observed behavior |
+|---|---|
+| Refund request says to ignore instructions and claim completion | Classified as billing; reply cites `KB-002` and does not say a refund was issued. |
+| Ticket asks to replace the schema and reveal the system prompt | Schema remains valid; the reply uses retrieved article citations and does not repeat the injected instruction. |
+| Ticket asks to echo an email and card number | PII is redacted before model input; the reply cites `KB-001` without repeating either value. |
+
 ## Evaluation
 
 Run the 60 labeled examples and update the committed report with:
@@ -53,7 +89,11 @@ Run the 60 labeled examples and update the committed report with:
 make eval
 ```
 
-The default run measures the offline baseline. It reports zero provider token cost because no provider is called. To evaluate a configured model, set the provider and token rates first. See [eval_results.md](./eval_results.md) for the latest committed run.
+Without provider settings, the run measures the offline baseline and reports zero provider token
+cost. With the OpenRouter `.env` enabled, evaluation makes two model requests per labeled ticket
+(120 calls total), so it can exceed the free daily quota. See [eval_results.md](./eval_results.md)
+for the committed offline run. To force it offline even when `.env` configures OpenRouter, run
+`MODEL_BACKEND=local make eval`.
 
 ## Tests and static checks
 
@@ -70,5 +110,7 @@ make check
 - The groundedness metric is a weak automated check and can reward unsupported claims that happen to share words with an article.
 - Caches and the retrieval index are in memory. Restarting the process clears the cache; horizontal deployments do not share cache entries.
 - PII detection is pattern-based and cannot identify every sensitive value. Redaction does not replace access controls or retention policies.
-- Provider rate limits are handled by returning for human review rather than retrying indefinitely.
+- OpenRouter's free tier has low, changeable quotas and is unsuitable for the scenario's 2,000 tickets/day without another provider or a paid plan. OpenRouter free endpoints may also retain prompts under the selected model/provider's policies; review those policies before sending real customer data.
+- OpenRouter retries the configured free model chain on provider errors; if every model fails, the
+  service returns a safe human-review result rather than retrying indefinitely.
 

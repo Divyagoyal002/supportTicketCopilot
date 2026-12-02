@@ -26,7 +26,7 @@ KB_DIR = Path(__file__).resolve().parent.parent / "kb"
 
 
 def make_model_client(settings: Settings) -> ModelClient:
-    if settings.model_backend == "openai_compatible":
+    if settings.model_backend in ("openai_compatible", "openrouter"):
         return OpenAICompatibleClient(settings)
     return LocalModelClient()
 
