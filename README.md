@@ -75,7 +75,11 @@ curl -X POST http://localhost:8000/triage \
   -d '{"id":"T-1","subject":"Invoice missing","body":"I cannot download my invoice PDF","customer_tier":"pro"}'
 ```
 
-`POST /reply` accepts the same ticket shape. Text bodies over 20,000 characters receive a validation response; an empty ticket returns a human-review triage and an escalation reply.
+`POST /reply` accepts the same ticket shape. Text bodies over 20,000 characters receive a
+validation response; an empty ticket returns a human-review triage and an escalation reply. When
+retrieval cannot support an answer, the configured model translates a fixed escalation message
+into the ticket's language without drafting a substantive answer. A small offline translation map
+is used if the provider is unavailable.
 
 ## Model provider
 
@@ -127,7 +131,7 @@ Every model call is made through the `ModelClient` interface. Invalid triage out
 
 - `app/schemas.py` defines the request and response contracts. Enums reject invalid categories and urgencies; a response includes a primary and optional secondary category.
 - `app/redaction.py` masks email addresses, phone-like strings, and card-like number sequences before text reaches a model. Detection is pattern-based rather than a payment-card validation check. Placeholders are request-local and restored into reply text only. Ticket text, mappings, and API keys are not logged.
-- `app/retrieval.py` reads Markdown at startup, keeps heading context, and splits each section into chunks of at most 500 whitespace-delimited words with a 60-word overlap. This is a tokenizer-free approximation (roughly 600 tokens for an average English chunk), chosen to keep setup and indexing deterministic for this small corpus.
+- `app/retrieval.py` reads Markdown at startup and keeps heading context. The current 15 articles are only 54–69 words each, so the expected index has one chunk per article; this corpus will not be padded or used to tune chunk size. The heading-aware splitter is retained for longer articles and will be exercised with a long fixture.
 - `app/embeddings.py` provides an embedding interface and Azure adapter. For an Azure OpenAI resource, it batches chunk text through `{endpoint}/openai/v1/embeddings`, then keeps the vectors in memory and ranks ticket queries by cosine similarity. The deployment name is sent as `model`, as described in Microsoft's [Azure embeddings reference](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/embeddings). The older `*.services.ai.azure.com/models/embeddings` route is supported for existing Foundry endpoints, but Microsoft marks that route deprecated; use the Azure OpenAI v1 endpoint for new deployments ([migration guidance](https://learn.microsoft.com/en-us/rest/api/microsoftfoundry/model-inference/get-embeddings/get-embeddings?view=rest-microsoftfoundry-model-inference-2024-05-01-preview)).
 - `RETRIEVAL_BACKEND=auto` uses RRF over BM25 + TF-IDF and Azure vectors when Azure embedding credentials are configured; otherwise it uses the offline keyword retriever. Set `RETRIEVAL_BACKEND=lexical` or `azure_vector` to compare either alone, or `hybrid_rrf` to select the fusion explicitly. RRF combines the two ranked lists without comparing their differently scaled raw scores. On the current synthetic 90-ticket comparison, RRF ranked a relevant article first most often, but the data is too small and synthetic for a production claim. The confidence threshold defaults to `0.12`; tune it separately against reviewed examples before production use.
 - Run `make eval-retrieval` to compare BM25 + TF-IDF, Azure vector cosine, and RRF on both the original 60 tickets and the same 30 challenging paraphrases. The report includes hit-rate@1, hit-rate@k, MRR, and challenging-set misses. This command makes embedding requests only (no chat completion calls), writes `retrieval_comparison.md`, and estimates embedding cost using the configured rate or the documented Azure reference rate where supported. The comparison uses synthetic data and should guide the next experiment, not be treated as production evidence.
@@ -137,7 +141,7 @@ Every model call is made through the `ModelClient` interface. Invalid triage out
 
 ## Data
 
-No challenge zip was present in the workspace, so this repository includes 15 small synthetic Markdown articles in `kb/`, 60 synthetic tickets and gold labels in `data/tickets.jsonl` and `data/labels.jsonl`, 30 separately labeled retrieval paraphrases in `data/retrieval_challenges.jsonl`, and three adversarial tickets in `data/adversarial_tickets.jsonl`. The challenge paraphrases test wording mismatch against the same articles; all synthetic labels are development data, not evidence of performance on real customer traffic.
+No challenge zip was present in the workspace, so this repository includes 15 synthetic Markdown articles in `kb/`, 60 synthetic tickets and gold labels in `data/tickets.jsonl` and `data/labels.jsonl`, 30 separately labeled retrieval paraphrases in `data/retrieval_challenges.jsonl`, and adversarial tickets in `data/adversarial_tickets.jsonl`. Earlier work already used all 60 original labels, so its metrics are not holdout results. Before any further tuning, `data/split_ids.json` freezes those 60 IDs into a category-stratified 30-ticket development split and 30-ticket holdout split. All source and added data are synthetic. Six additional edge-case tickets per split (unanswerable, Spanish, Hindi, Hinglish, two-issue, and long-body) live in the `data/additional_*` files; they are separate from the original 60 and are provided for the next evaluation iteration.
 
 The offline adversarial tests demonstrate these outcomes:
 
@@ -192,6 +196,9 @@ make check
 ## Known limitations
 
 - The local model is a simple deterministic baseline, not a production language model; its language detection and classification rules are intentionally limited.
+- In production mode, the configured chat model translates the fixed escalation into the
+  customer's language. If that model is unavailable, the offline fallback covers common languages;
+  language detection and translation are best-effort for unsupported languages.
 - The vector index is held in memory and rebuilt on process start. It uses Azure embeddings when configured; local/offline mode stays lexical and does not claim semantic search. The 60-ticket synthetic set is too small to establish production retrieval quality.
 - The groundedness metric is a weak automated check and can reward unsupported claims that happen to share words with an article.
 - Caches and the retrieval index are in memory. Restarting the process clears the cache; horizontal deployments do not share cache entries.

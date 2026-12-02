@@ -11,3 +11,5 @@ build/
 .env
 .codex/
 
+.vercel
+.env*

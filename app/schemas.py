@@ -70,6 +70,12 @@ class ReplyDraft(BaseModel):
         return self
 
 
+class EscalationDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reply: str = Field(min_length=1, max_length=500)
+
+
 class ReplyResponse(BaseModel):
     answerable: bool
     reply: str

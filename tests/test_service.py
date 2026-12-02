@@ -6,9 +6,14 @@ import pytest
 
 from app.embeddings import EmbeddingError
 from app.models import LocalModelClient, ModelClient, ModelError, ModelResult, Task
-from app.retrieval import HybridRetriever, load_markdown_chunks
+from app.retrieval import HybridRetriever, SearchResponse, load_markdown_chunks
 from app.schemas import TicketRequest
-from app.service import ESCALATION_TEXT, PreparedTicket, SupportService
+from app.service import (
+    ESCALATION_TEXT,
+    SPANISH_ESCALATION_TEXT,
+    PreparedTicket,
+    SupportService,
+)
 from app.settings import Settings
 
 
@@ -16,6 +21,7 @@ class FakeModel:
     def __init__(self, responses: Sequence[str] = ()) -> None:
         self.responses = list(responses)
         self.calls = 0
+        self.tasks: list[Task] = []
         self.validation_errors: list[str | None] = []
 
     async def complete(
@@ -24,8 +30,9 @@ class FakeModel:
         payload: dict[str, object],
         validation_error: str | None = None,
     ) -> ModelResult:
-        del task, payload
+        del payload
         self.calls += 1
+        self.tasks.append(task)
         self.validation_errors.append(validation_error)
         if not self.responses:
             raise ModelError("no fake response")
@@ -241,6 +248,57 @@ async def test_non_english_ticket_gets_spanish_reply_and_english_article_id() ->
     assert result.answerable is True
     assert "La guía" in result.reply
     assert "[KB-001]" in result.reply
+
+
+@pytest.mark.asyncio
+async def test_unrelated_spanish_shipping_ticket_is_other_and_escalates_in_spanish() -> None:
+    ticket = TicketRequest(
+        subject="Estado de mi pedido",
+        body=(
+            "Por favor, el estado del envío no se ha actualizado. "
+            "Solicito información sobre la fecha estimada de entrega."
+        ),
+    )
+    service = make_service()
+
+    triage = await service.triage(ticket)
+    reply = await service.reply(ticket)
+
+    assert triage.category == "other"
+    assert triage.language == "es"
+    assert reply.answerable is False
+    assert reply.needs_human is True
+    assert reply.reply == SPANISH_ESCALATION_TEXT
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_escalation_uses_model_output_in_ticket_language() -> None:
+    class EmptyRetriever:
+        async def initialize(self) -> None:
+            return None
+
+        async def search(self, query: str, top_k: int = 4) -> SearchResponse:
+            del query, top_k
+            return SearchResponse(results=[], confidence=0.0)
+
+    french_message = (
+        "Je ne trouve pas d’informations fiables dans le centre d’aide. "
+        "Veuillez contacter le support."
+    )
+    model = FakeModel([json.dumps({"reply": french_message}, ensure_ascii=False)])
+    service = SupportService(model, EmptyRetriever(), Settings(model_backend="local"))
+
+    result = await service.reply(
+        TicketRequest(
+            subject="Suivi de commande",
+            body="Bonjour, où est ma livraison ?",
+        )
+    )
+
+    assert result.answerable is False
+    assert result.needs_human is True
+    assert result.reply == french_message
+    assert model.tasks == ["escalation"]
 
 
 def test_prepared_ticket_keeps_original_pii_mapping_request_local() -> None:

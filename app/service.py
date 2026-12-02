@@ -11,18 +11,26 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
+from app.domain import is_unrelated_physical_shipping_request
 from app.embeddings import EmbeddingError
+from app.language import ENGLISH_ESCALATION, ESCALATIONS, detect_language, escalation_for_language
 from app.models import ModelClient, ModelError, ModelResult, Task
 from app.redaction import RedactedText, redact_pii
 from app.retrieval import Retriever
-from app.schemas import Category, ReplyDraft, ReplyResponse, TicketRequest, TriageResponse, Urgency
+from app.schemas import (
+    Category,
+    EscalationDraft,
+    ReplyDraft,
+    ReplyResponse,
+    TicketRequest,
+    TriageResponse,
+    Urgency,
+)
 from app.settings import Settings
 
 logger = logging.getLogger(__name__)
-ESCALATION_TEXT = (
-    "I’m sorry, but I can’t find reliable help-centre guidance for this yet. "
-    "I’ll connect you with a support agent."
-)
+ESCALATION_TEXT = ENGLISH_ESCALATION
+SPANISH_ESCALATION_TEXT = ESCALATIONS["es"]
 
 
 @dataclass(frozen=True)
@@ -136,8 +144,7 @@ class SupportService:
         cost = (
             input_tokens * self._settings.effective_cost_per_million_input_tokens_usd
             + output_tokens * self._settings.effective_cost_per_million_output_tokens_usd
-            + embedding_tokens
-            * self._settings.effective_cost_per_million_embedding_tokens_usd
+            + embedding_tokens * self._settings.effective_cost_per_million_embedding_tokens_usd
         ) / 1_000_000
         logger.info(
             event,
@@ -208,6 +215,67 @@ class SupportService:
         self._log_request("triage_complete", started, False, input_tokens, output_tokens)
         return result
 
+    async def _escalation_response(
+        self,
+        prepared: PreparedTicket,
+        started: float,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        embedding_tokens: int = 0,
+        draft_cache_hit: bool = False,
+    ) -> ReplyResponse:
+        cache_payload: dict[str, object] = {
+            "subject": prepared.subject,
+            "body": prepared.body,
+        }
+        cached = await self._cache.get("escalation", cache_payload)
+        if cached is not None:
+            response = ReplyResponse.model_validate_json(cached)
+            self._log_request(
+                "reply_escalated",
+                started,
+                True,
+                input_tokens,
+                output_tokens,
+                embedding_tokens,
+            )
+            return response
+
+        language = detect_language(f"{prepared.subject} {prepared.body}")
+        reply = escalation_for_language(language)
+        translated = False
+        try:
+            model_result = await self._call_model(
+                "escalation",
+                {
+                    **cache_payload,
+                    "message": ESCALATION_TEXT,
+                },
+            )
+            input_tokens += model_result.input_tokens
+            output_tokens += model_result.output_tokens
+            reply = EscalationDraft.model_validate_json(model_result.content).reply.strip()
+            translated = True
+        except (ModelError, TimeoutError, ValidationError):
+            logger.warning(
+                "escalation_localization_fallback",
+                extra={"event": "localization_fallback", "language": language},
+            )
+
+        response = ReplyResponse(answerable=False, reply=reply, needs_human=True)
+        if translated:
+            await self._cache.set("escalation", cache_payload, response.model_dump_json())
+        self._log_request(
+            "reply_escalated",
+            started,
+            draft_cache_hit,
+            input_tokens,
+            output_tokens,
+            embedding_tokens,
+        )
+        return response
+
     async def reply(self, ticket: TicketRequest) -> ReplyResponse:
         started = time.perf_counter()
         prepared = PreparedTicket.from_ticket(ticket)
@@ -215,20 +283,20 @@ class SupportService:
         if not query:
             self._log_request("reply_escalated", started, False, 0, 0)
             return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
+        if is_unrelated_physical_shipping_request(query):
+            return await self._escalation_response(prepared, started)
         try:
             retrieval = await self._retriever.search(query, self._settings.retrieval_top_k)
         except EmbeddingError:
             logger.warning("reply_retrieval_fallback", extra={"event": "retrieval_fallback"})
-            self._log_request("reply_escalated", started, False, 0, 0)
-            return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
+            return await self._escalation_response(prepared, started)
         self.total_embedding_tokens += retrieval.embedding_tokens
         matches = retrieval.results
         confidence = retrieval.confidence
         if not query or confidence < self._settings.retrieval_confidence_threshold:
-            self._log_request(
-                "reply_escalated", started, False, 0, 0, retrieval.embedding_tokens
+            return await self._escalation_response(
+                prepared, started, embedding_tokens=retrieval.embedding_tokens
             )
-            return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
 
         chunks = [
             {
@@ -249,11 +317,16 @@ class SupportService:
         cached = await self._cache.get("reply", payload)
         if cached is not None:
             draft = ReplyDraft.model_validate_json(cached)
+            if not draft.answerable:
+                return await self._escalation_response(
+                    prepared,
+                    started,
+                    embedding_tokens=retrieval.embedding_tokens,
+                    draft_cache_hit=True,
+                )
             response = self._render_draft(draft, {chunk["article_id"] for chunk in chunks})
             response.reply = prepared.restore(response.reply)
-            self._log_request(
-                "reply_complete", started, True, 0, 0, retrieval.embedding_tokens
-            )
+            self._log_request("reply_complete", started, True, 0, 0, retrieval.embedding_tokens)
             return response
 
         input_tokens = output_tokens = 0
@@ -263,11 +336,25 @@ class SupportService:
             output_tokens = model_result.output_tokens
             draft = ReplyDraft.model_validate_json(model_result.content)
             allowed_ids = {str(chunk["article_id"]) for chunk in chunks}
+            if not draft.answerable:
+                await self._cache.set("reply", payload, draft.model_dump_json())
+                return await self._escalation_response(
+                    prepared,
+                    started,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    embedding_tokens=retrieval.embedding_tokens,
+                )
             response = self._render_draft(draft, allowed_ids)
         except (ModelError, TimeoutError, ValidationError, ValueError):
             logger.warning("reply_provider_fallback", extra={"event": "reply_fallback"})
-            response = ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
-            draft = ReplyDraft(answerable=False)
+            return await self._escalation_response(
+                prepared,
+                started,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                embedding_tokens=retrieval.embedding_tokens,
+            )
 
         await self._cache.set("reply", payload, draft.model_dump_json())
         response.reply = prepared.restore(response.reply)
@@ -284,7 +371,7 @@ class SupportService:
     @staticmethod
     def _render_draft(draft: ReplyDraft, allowed_ids: set[str]) -> ReplyResponse:
         if not draft.answerable:
-            return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
+            raise ValueError("An unanswerable draft must be escalated separately")
         lines: list[str] = []
         citations: list[str] = []
         for claim in draft.claims:
