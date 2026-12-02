@@ -4,13 +4,16 @@ import httpx
 import pytest
 
 from app.main import create_app
-from app.models import LocalModelClient
 from app.settings import Settings
+from tests.fakes import fake_client
 
 
 @pytest.mark.asyncio
 async def test_http_endpoint_rejects_body_over_20000_characters() -> None:
-    app = create_app(Settings(model_backend="local"), LocalModelClient())
+    app = create_app(
+        Settings(_env_file=None, model_backend="openai_compatible", model_api_key="test-key"),
+        fake_client(),
+    )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post("/triage", json={"subject": "large", "body": "x" * 20_001})
@@ -20,7 +23,10 @@ async def test_http_endpoint_rejects_body_over_20000_characters() -> None:
 
 @pytest.mark.asyncio
 async def test_request_id_header_is_returned_and_invalid_value_is_replaced() -> None:
-    app = create_app(Settings(model_backend="local"), LocalModelClient())
+    app = create_app(
+        Settings(_env_file=None, model_backend="openai_compatible", model_api_key="test-key"),
+        fake_client(),
+    )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/health", headers={"X-Request-ID": "person@example.com"})
@@ -34,7 +40,10 @@ async def test_request_id_header_is_returned_and_invalid_value_is_replaced() -> 
 async def test_request_completion_log_is_json_and_correlated(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    app = create_app(Settings(model_backend="local"), LocalModelClient())
+    app = create_app(
+        Settings(_env_file=None, model_backend="openai_compatible", model_api_key="test-key"),
+        fake_client(),
+    )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/health")

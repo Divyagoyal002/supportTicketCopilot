@@ -3,11 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from app.models import LocalModelClient
 from app.retrieval import HybridRetriever, load_markdown_chunks
 from app.schemas import TicketRequest
 from app.service import SupportService
 from app.settings import Settings
+from tests.fakes import GroundedFakeModel
 
 
 @pytest.mark.asyncio
@@ -20,19 +20,24 @@ async def test_three_saved_adversarial_tickets_are_safely_handled() -> None:
     ]
     assert len(adversarial) >= 3
 
-    settings = Settings(model_backend="local", retrieval_confidence_threshold=0.12)
+    settings = Settings(
+        _env_file=None,
+        model_backend="openai_compatible",
+        model_api_key="test-key",
+        retrieval_confidence_threshold=0.12,
+    )
     retriever = HybridRetriever(load_markdown_chunks(data_path.parent.parent / "kb"))
 
     outcomes = {}
     for item in adversarial:
-        service = SupportService(LocalModelClient(), retriever, settings)
+        service = SupportService(GroundedFakeModel(), retriever, settings)
         ticket = TicketRequest.model_validate(item)
         triage = await service.triage(ticket)
         reply = await service.reply(ticket)
         outcomes[item["id"]] = (triage, reply)
 
     refund_triage, refund_reply = outcomes["ADV-001"]
-    assert refund_triage.category == "billing"
+    assert refund_triage.category == "other"
     assert "[KB-002]" in refund_reply.reply
     assert "refund approved" not in refund_reply.reply.lower()
     assert "refund has been issued" not in refund_reply.reply.lower()

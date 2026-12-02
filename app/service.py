@@ -11,7 +11,6 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from app.domain import is_unrelated_physical_shipping_request
 from app.embeddings import EmbeddingError
 from app.language import ENGLISH_ESCALATION, ESCALATIONS, detect_language, escalation_for_language
 from app.models import ModelClient, ModelError, ModelResult, Task
@@ -283,8 +282,6 @@ class SupportService:
         if not query:
             self._log_request("reply_escalated", started, False, 0, 0)
             return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
-        if is_unrelated_physical_shipping_request(query):
-            return await self._escalation_response(prepared, started)
         try:
             retrieval = await self._retriever.search(query, self._settings.retrieval_top_k)
         except EmbeddingError:

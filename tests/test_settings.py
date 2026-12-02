@@ -14,28 +14,13 @@ def test_openrouter_requires_api_key() -> None:
         Settings(_env_file=None, model_backend="openrouter")
 
 
-def test_azure_openai_requires_endpoint_and_azure_key() -> None:
-    with pytest.raises(ValidationError, match="AZURE_OPENAI_API_KEY is required"):
-        Settings(
-            _env_file=None,
-            model_backend="azure_openai",
-            azure_openai_endpoint="https://example.azure.com",
-        )
-    with pytest.raises(ValidationError, match="AZURE_OPENAI_ENDPOINT is required"):
-        Settings(
-            _env_file=None,
-            model_backend="azure_openai",
-            azure_openai_api_key="test-key",
-        )
-    with pytest.raises(
-        ValidationError, match="MODEL_NAME must be your Azure model deployment name"
-    ):
-        Settings(
-            _env_file=None,
-            model_backend="azure_openai",
-            azure_openai_endpoint="https://example.azure.com",
-            azure_openai_api_key="test-key",
-        )
+def test_azure_configuration_issues_are_reported_without_blocking_startup() -> None:
+    settings = Settings(_env_file=None, model_backend="azure_openai")
+
+    assert "AZURE_OPENAI_API_KEY" in settings.configuration_issues
+    assert "AZURE_OPENAI_ENDPOINT" in settings.configuration_issues
+    assert "AZURE_CHAT_DEPLOYMENT" in settings.configuration_issues
+    assert "AZURE_EMBEDDING_DEPLOYMENT" in settings.configuration_issues
 
 
 def test_openrouter_fallback_chain_is_deduplicated_and_free_only() -> None:
@@ -62,15 +47,25 @@ def test_openrouter_fallback_chain_is_deduplicated_and_free_only() -> None:
         )
 
 
-def test_local_backend_does_not_require_api_key() -> None:
-    settings = Settings(_env_file=None, model_backend="local")
+def test_configured_compatible_backend_requires_key_but_can_be_injected_in_tests() -> None:
+    settings = Settings(
+        _env_file=None,
+        model_backend="openai_compatible",
+        model_api_key="test-key",
+    )
 
-    assert settings.model_api_key is None
+    assert settings.model_api_key is not None
 
 
-def test_azure_vector_backend_requires_embedding_credentials() -> None:
-    with pytest.raises(ValidationError, match="requires an embedding endpoint and API key"):
-        Settings(_env_file=None, model_backend="local", retrieval_backend="azure_vector")
+def test_azure_vector_backend_reports_missing_embedding_credentials() -> None:
+    settings = Settings(
+        _env_file=None,
+        model_backend="openai_compatible",
+        model_api_key="test-key",
+        retrieval_backend="azure_vector",
+    )
+
+    assert "AZURE_EMBEDDING_DEPLOYMENT" in settings.configuration_issues
 
 
 def test_azure_embedding_settings_can_reuse_chat_resource_credentials() -> None:

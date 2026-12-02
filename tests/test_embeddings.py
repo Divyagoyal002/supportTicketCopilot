@@ -40,7 +40,8 @@ async def test_azure_embedding_adapter_posts_batch_to_v1_and_restores_order() ->
 
     settings = Settings(
         _env_file=None,
-        model_backend="local",
+        model_backend="openai_compatible",
+        model_api_key="test-key",
         retrieval_backend="azure_vector",
         azure_embedding_endpoint="https://example.openai.azure.com",
         azure_embedding_api_key="embedding-test-key",
@@ -130,7 +131,7 @@ async def test_rrf_prioritizes_chunks_ranked_by_both_retrievers() -> None:
 @pytest.mark.asyncio
 async def test_retrieval_comparison_reports_all_three_methods_offline() -> None:
     report = await run_retrieval_comparison(
-        Settings(_env_file=None, model_backend="local"),
+        Settings(_env_file=None, model_backend="openai_compatible", model_api_key="test-key"),
         FakeEmbeddingClient(),
     )
 

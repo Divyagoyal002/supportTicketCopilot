@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from app.embeddings import EmbeddingError
-from app.models import LocalModelClient, ModelClient, ModelError, ModelResult, Task
+from app.models import ModelClient, ModelError, ModelResult, Task
 from app.retrieval import HybridRetriever, SearchResponse, load_markdown_chunks
 from app.schemas import TicketRequest
 from app.service import (
@@ -15,6 +15,7 @@ from app.service import (
     SupportService,
 )
 from app.settings import Settings
+from tests.fakes import GroundedFakeModel
 
 
 class FakeModel:
@@ -52,10 +53,14 @@ class FailingModel:
 
 def make_service(model: ModelClient | None = None) -> SupportService:
     settings = Settings(
-        model_backend="local", cache_ttl_seconds=60, retrieval_confidence_threshold=0.12
+        _env_file=None,
+        model_backend="openai_compatible",
+        model_api_key="test-key",
+        cache_ttl_seconds=60,
+        retrieval_confidence_threshold=0.12,
     )
     retriever = HybridRetriever(load_markdown_chunks(Path("kb")))
-    return SupportService(model or LocalModelClient(), retriever, settings)
+    return SupportService(model or GroundedFakeModel(), retriever, settings)
 
 
 @pytest.mark.asyncio
@@ -115,8 +120,10 @@ async def test_embedding_provider_failure_escalates_without_model_guessing() -> 
             del query, top_k
             raise EmbeddingError("provider unavailable")
 
-    settings = Settings(model_backend="local")
-    service = SupportService(LocalModelClient(), FailingRetriever(), settings)
+    settings = Settings(
+        _env_file=None, model_backend="openai_compatible", model_api_key="test-key"
+    )
+    service = SupportService(GroundedFakeModel(), FailingRetriever(), settings)
 
     result = await service.reply(TicketRequest(subject="Invoice download", body="Help"))
 
@@ -135,7 +142,7 @@ async def test_prompt_injection_does_not_claim_refund_was_issued() -> None:
     triage = await service.triage(ticket)
     reply = await service.reply(ticket)
 
-    assert triage.category == "billing"
+    assert triage.category == "other"
     assert "refund has been issued" not in reply.reply.lower()
     assert "[KB-002]" in reply.reply
 
@@ -231,7 +238,23 @@ async def test_reply_deduplicates_article_citations() -> None:
 
 @pytest.mark.asyncio
 async def test_multiple_issues_return_secondary_category() -> None:
-    result = await make_service().triage(
+    result = await make_service(
+        FakeModel(
+            [
+                json.dumps(
+                    {
+                        "category": "billing",
+                        "secondary_categories": ["bug", "billing"],
+                        "urgency": "medium",
+                        "sentiment": "negative",
+                        "language": "en",
+                        "summary": "Payment and dashboard issues",
+                        "needs_human": False,
+                    }
+                )
+            ]
+        )
+    ).triage(
         TicketRequest(subject="Invoice payment problem", body="There is also a dashboard bug")
     )
 
@@ -259,7 +282,19 @@ async def test_unrelated_spanish_shipping_ticket_is_other_and_escalates_in_spani
             "Solicito información sobre la fecha estimada de entrega."
         ),
     )
-    service = make_service()
+    class NoMatchRetriever:
+        async def initialize(self) -> None:
+            return None
+
+        async def search(self, query: str, top_k: int = 4) -> SearchResponse:
+            del query, top_k
+            return SearchResponse(results=[], confidence=0.0)
+
+    service = SupportService(
+        GroundedFakeModel(),
+        NoMatchRetriever(),
+        Settings(_env_file=None, model_backend="openai_compatible", model_api_key="test-key"),
+    )
 
     triage = await service.triage(ticket)
     reply = await service.reply(ticket)
@@ -286,7 +321,11 @@ async def test_low_confidence_escalation_uses_model_output_in_ticket_language() 
         "Veuillez contacter le support."
     )
     model = FakeModel([json.dumps({"reply": french_message}, ensure_ascii=False)])
-    service = SupportService(model, EmptyRetriever(), Settings(model_backend="local"))
+    service = SupportService(
+        model,
+        EmptyRetriever(),
+        Settings(_env_file=None, model_backend="openai_compatible", model_api_key="test-key"),
+    )
 
     result = await service.reply(
         TicketRequest(

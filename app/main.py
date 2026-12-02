@@ -16,7 +16,7 @@ from starlette.responses import FileResponse, Response
 
 from app.embeddings import AzureOpenAIEmbeddingClient, EmbeddingClient, EmbeddingError
 from app.logging_config import configure_logging, request_id_context
-from app.models import AzureOpenAIClient, LocalModelClient, ModelClient, OpenAICompatibleClient
+from app.models import AzureOpenAIClient, ModelClient, OpenAICompatibleClient
 from app.retrieval import (
     Chunk,
     HybridRetriever,
@@ -35,11 +35,11 @@ UI_FILE = Path(__file__).resolve().parent / "templates" / "index.html"
 
 
 def make_model_client(settings: Settings) -> ModelClient:
-    if settings.model_backend == "azure_openai":
+    if settings.model_backend in ("azure_openai", "local"):
         return AzureOpenAIClient(settings)
     if settings.model_backend in ("openai_compatible", "openrouter"):
         return OpenAICompatibleClient(settings)
-    return LocalModelClient()
+    raise ValueError("No configured LLM client for the selected backend")
 
 
 def make_retriever(
@@ -50,10 +50,11 @@ def make_retriever(
     lexical = HybridRetriever(chunks)
     backend = settings.retrieval_backend
     if backend == "auto":
-        use_azure_embeddings = (
-            settings.model_backend == "azure_openai" and settings.azure_embeddings_available
+        backend = (
+            "hybrid_rrf"
+            if settings.model_backend in ("azure_openai", "local")
+            else "lexical"
         )
-        backend = "hybrid_rrf" if use_azure_embeddings else "lexical"
     if backend == "lexical":
         return lexical
 
@@ -129,6 +130,14 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if app_settings.configuration_issues:
+            logger.error(
+                "runtime_configuration_incomplete",
+                extra={
+                    "event": "runtime_configuration_incomplete",
+                    "missing_settings": list(app_settings.configuration_issues),
+                },
+            )
         logger.info(
             "service_started",
             extra={
@@ -171,8 +180,13 @@ def create_app(
         return FileResponse(UI_FILE, media_type="text/html")
 
     @app.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok"}
+    async def health() -> dict[str, object]:
+        missing = list(app_settings.configuration_issues)
+        return {
+            "status": "degraded" if missing else "ok",
+            "model_backend": app_settings.model_backend,
+            "missing_configuration": missing,
+        }
 
     @app.post("/triage", response_model=TriageResponse)
     async def triage(ticket: TicketRequest) -> TriageResponse:

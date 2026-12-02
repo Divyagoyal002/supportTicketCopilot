@@ -16,9 +16,16 @@ class Settings(BaseSettings):
         populate_by_name=True,
     )
 
-    model_backend: Literal["local", "openai_compatible", "openrouter", "azure_openai"] = "local"
+    model_backend: Literal[
+        "local", "openai_compatible", "openrouter", "azure_openai"
+    ] = "azure_openai"
     model_base_url: str = "https://openrouter.ai/api/v1"
-    model_name: str = "openrouter/free"
+    model_name: str = Field(
+        default="openrouter/free",
+        validation_alias=AliasChoices(
+            "AZURE_CHAT_DEPLOYMENT", "MODEL_NAME", "model_name"
+        ),
+    )
     model_fallback_models: str = ""
     model_api_key: SecretStr | None = None
     azure_openai_endpoint: str = ""
@@ -26,7 +33,7 @@ class Settings(BaseSettings):
     azure_embedding_endpoint: str = ""
     azure_embedding_api_key: SecretStr | None = None
     embedding_deployment: str = Field(
-        default="text-embedding-3-small",
+        default="",
         validation_alias=AliasChoices(
             "EMBEDDING_DEPLOYMENT", "AZURE_EMBEDDING_DEPLOYMENT", "embedding_deployment"
         ),
@@ -49,33 +56,6 @@ class Settings(BaseSettings):
             self.model_api_key is None or not self.model_api_key.get_secret_value().strip()
         ):
             raise ValueError(f"MODEL_API_KEY is required when MODEL_BACKEND={self.model_backend}")
-        if self.model_backend == "azure_openai" and (
-            self.azure_openai_api_key is None
-            or not self.azure_openai_api_key.get_secret_value().strip()
-        ):
-            raise ValueError("AZURE_OPENAI_API_KEY is required when MODEL_BACKEND=azure_openai")
-        if self.model_backend == "azure_openai" and not self.azure_openai_endpoint.strip():
-            raise ValueError("AZURE_OPENAI_ENDPOINT is required when MODEL_BACKEND=azure_openai")
-        if self.model_backend == "azure_openai" and self.model_name in (
-            "",
-            "openrouter/free",
-            "your-deployment-name",
-        ):
-            raise ValueError("MODEL_NAME must be your Azure model deployment name")
-        embedding_secret = self.embedding_api_key
-        has_embedding_key = bool(
-            embedding_secret and embedding_secret.get_secret_value().strip()
-        )
-        if self.retrieval_backend in ("azure_vector", "hybrid_rrf") and not (
-            self.embedding_endpoint and has_embedding_key
-        ):
-            raise ValueError(
-                "Azure vector retrieval requires an embedding endpoint and API key"
-            )
-        if self.retrieval_backend in ("azure_vector", "hybrid_rrf") and not (
-            self.embedding_deployment.strip()
-        ):
-            raise ValueError("EMBEDDING_DEPLOYMENT must be your Azure embedding deployment name")
         if self.model_backend == "openrouter":
             model_ids = [self.model_name, *self.fallback_model_ids]
             has_paid_fallback = any(
@@ -100,7 +80,40 @@ class Settings(BaseSettings):
     @property
     def azure_embeddings_available(self) -> bool:
         secret = self.embedding_api_key
-        return bool(self.embedding_endpoint and secret and secret.get_secret_value().strip())
+        return bool(
+            self.embedding_endpoint
+            and secret
+            and secret.get_secret_value().strip()
+            and self.embedding_deployment.strip()
+        )
+
+    @property
+    def configuration_issues(self) -> tuple[str, ...]:
+        """Return missing setting names without exposing configuration values."""
+        missing: list[str] = []
+        if self.model_backend == "local":
+            missing.append("MODEL_BACKEND=azure_openai (local keyword triage is disabled)")
+        if self.model_backend in ("azure_openai", "local"):
+            if not self.azure_openai_endpoint.strip():
+                missing.append("AZURE_OPENAI_ENDPOINT")
+            if (
+                not self.azure_openai_api_key
+                or not self.azure_openai_api_key.get_secret_value().strip()
+            ):
+                missing.append("AZURE_OPENAI_API_KEY")
+            if self.model_name.strip() in ("", "openrouter/free", "your-deployment-name"):
+                missing.append("AZURE_CHAT_DEPLOYMENT")
+        if self.model_backend in ("azure_openai", "local") or self.retrieval_backend in (
+            "azure_vector",
+            "hybrid_rrf",
+        ):
+            if not self.embedding_endpoint.strip():
+                missing.append("AZURE_EMBEDDING_ENDPOINT or AZURE_OPENAI_ENDPOINT")
+            if not self.embedding_api_key or not self.embedding_api_key.get_secret_value().strip():
+                missing.append("AZURE_EMBEDDING_API_KEY or AZURE_OPENAI_API_KEY")
+            if not self.embedding_deployment.strip():
+                missing.append("AZURE_EMBEDDING_DEPLOYMENT")
+        return tuple(missing)
 
     @property
     def effective_cost_per_million_input_tokens_usd(self) -> float:

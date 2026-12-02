@@ -33,6 +33,7 @@ class JsonFormatter(logging.Formatter):
             "embedding_tokens",
             "cost_usd",
             "retrieval_backend",
+            "missing_settings",
         ):
             if hasattr(record, key):
                 event[key] = getattr(record, key)
