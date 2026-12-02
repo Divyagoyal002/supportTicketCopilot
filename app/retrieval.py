@@ -86,6 +86,7 @@ class SearchResult:
 @dataclass(frozen=True)
 class SearchResponse:
     results: list[SearchResult]
+    # Raw top cosine for vector/hybrid retrieval; never an RRF score.
     confidence: float
     embedding_tokens: int = 0
 
@@ -349,6 +350,18 @@ def fuse_rankings(
     return SearchResponse(results=results, confidence=confidence)
 
 
+def fuse_multiple_rankings(
+    rankings: Sequence[Sequence[SearchResult]], top_k: int, rrf_constant: int = 60
+) -> list[SearchResult]:
+    """Fuse several per-issue rankings while keeping rank scores separate from relevance."""
+    scores: dict[Chunk, float] = {}
+    for ranking in rankings:
+        for rank, result in enumerate(ranking, start=1):
+            scores[result.chunk] = scores.get(result.chunk, 0.0) + 1 / (rrf_constant + rank)
+    ordered = sorted(scores.items(), key=lambda item: item[1], reverse=True)[:top_k]
+    return [SearchResult(chunk=chunk, score=score) for chunk, score in ordered]
+
+
 class ReciprocalRankFusionRetriever:
     """Fuse the current BM25/TF-IDF ranking with Azure vector search."""
 
@@ -371,6 +384,30 @@ class ReciprocalRankFusionRetriever:
         fused = fuse_rankings(lexical_response.results, vector_response.results, top_k)
         return SearchResponse(
             results=fused.results,
-            confidence=fused.confidence,
+            confidence=vector_response.confidence,
             embedding_tokens=vector_response.embedding_tokens,
+        )
+
+    async def search_queries(
+        self,
+        english_queries: Sequence[str],
+        original_text: str,
+        top_k: int = 4,
+    ) -> SearchResponse:
+        """Use English queries for BM25 and English plus original text for dense search."""
+        if not english_queries:
+            return SearchResponse(results=[], confidence=0.0)
+        lexical_responses = await asyncio.gather(
+            *(self._lexical.search(query, top_k) for query in english_queries)
+        )
+        dense_queries = list(dict.fromkeys([*english_queries, original_text.strip()]))
+        dense_queries = [query for query in dense_queries if query]
+        vector_responses = await self._vector.search_many(dense_queries, top_k)
+        rankings = [response.results for response in lexical_responses] + [
+            response.results for response in vector_responses
+        ]
+        return SearchResponse(
+            results=fuse_multiple_rankings(rankings, top_k),
+            confidence=max((response.confidence for response in vector_responses), default=0.0),
+            embedding_tokens=sum(response.embedding_tokens for response in vector_responses),
         )

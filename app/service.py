@@ -13,16 +13,22 @@ from dataclasses import dataclass
 from pydantic import ValidationError
 
 from app.embeddings import EmbeddingError
-from app.language import ENGLISH_ESCALATION, ESCALATIONS, detect_language, escalation_for_language
+from app.language import (
+    ENGLISH_ESCALATION,
+    ESCALATIONS,
+    detect_language,
+    escalation_for_language,
+    language_matches,
+)
 from app.models import ModelClient, ModelError, ModelResult, Task
 from app.redaction import redact_pii, restore_pii
-from app.retrieval import Retriever
+from app.retrieval import ReciprocalRankFusionRetriever, Retriever, SearchResult
 from app.schemas import (
     Category,
-    EscalationDraft,
     ReplyDraft,
     ReplyResponse,
     TicketRequest,
+    TriageDraft,
     TriageResponse,
     Urgency,
 )
@@ -155,7 +161,7 @@ class SupportService:
             },
         )
 
-    async def triage(self, ticket: TicketRequest) -> TriageResponse:
+    async def _triage_internal(self, ticket: TicketRequest) -> TriageDraft:
         started = time.perf_counter()
         prepared = PreparedTicket.from_ticket(ticket)
         payload: dict[str, object] = {
@@ -165,17 +171,18 @@ class SupportService:
         }
         cached = await self._cache.get("triage", payload)
         if cached is not None:
-            cached_result = TriageResponse.model_validate_json(cached)
+            cached_result = TriageDraft.model_validate_json(cached)
             self._log_request("triage_complete", started, True, 0, 0)
             return cached_result
         if not prepared.subject.strip() and not prepared.body.strip():
-            empty_result = TriageResponse(
+            empty_result = TriageDraft(
                 category=Category.OTHER,
                 urgency=Urgency.LOW,
                 sentiment="neutral",
                 language="unknown",
                 summary="The ticket is empty and needs more information.",
                 needs_human=True,
+                search_queries_en=[],
             )
             await self._cache.set("triage", payload, empty_result.model_dump_json())
             self._log_request("triage_complete", started, False, 0, 0)
@@ -183,14 +190,20 @@ class SupportService:
 
         input_tokens = output_tokens = 0
         validation_error: str | None = None
-        result: TriageResponse | None = None
+        result: TriageDraft | None = None
         for attempt in range(2):
             try:
                 model_result = await self._call_model("triage", payload, validation_error)
                 input_tokens += model_result.input_tokens
                 output_tokens += model_result.output_tokens
-                result = TriageResponse.model_validate_json(model_result.content)
+                result = TriageDraft.model_validate_json(model_result.content)
                 result.summary = prepared.restore(result.summary)
+                if (ticket.subject.strip() or ticket.body.strip()) and not result.search_queries_en:
+                    raise ValueError("triage must include English search queries")
+                if any(
+                    not language_matches(query, "en") for query in result.search_queries_en
+                ):
+                    raise ValueError("search_queries_en must contain English queries")
                 break
             except ValidationError as exc:
                 validation_error = str(exc)
@@ -204,17 +217,22 @@ class SupportService:
                 logger.warning("triage_provider_fallback", extra={"event": "provider_fallback"})
                 break
         if result is None:
-            result = TriageResponse(
+            result = TriageDraft(
                 category=Category.OTHER,
                 urgency=Urgency.MEDIUM,
                 sentiment="neutral",
                 language="unknown",
                 summary="The ticket needs review because automatic triage was unavailable.",
                 needs_human=True,
+                search_queries_en=[],
             )
         await self._cache.set("triage", payload, result.model_dump_json())
         self._log_request("triage_complete", started, False, input_tokens, output_tokens)
         return result
+
+    async def triage(self, ticket: TicketRequest) -> TriageResponse:
+        internal = await self._triage_internal(ticket)
+        return internal.public_response()
 
     async def _escalation_response(
         self,
@@ -226,50 +244,15 @@ class SupportService:
         embedding_tokens: int = 0,
         draft_cache_hit: bool = False,
     ) -> ReplyResponse:
-        cache_payload: dict[str, object] = {
-            "subject": prepared.subject,
-            "body": prepared.body,
-        }
-        cached = await self._cache.get("escalation", cache_payload)
-        if cached is not None:
-            response = ReplyResponse.model_validate_json(cached)
-            self._log_request(
-                "reply_escalated",
-                started,
-                True,
-                input_tokens,
-                output_tokens,
-                embedding_tokens,
-            )
-            return response
-
         language = detect_language(f"{prepared.subject} {prepared.body}")
         reply = escalation_for_language(language)
-        translated = False
-        try:
-            model_result = await self._call_model(
-                "escalation",
-                {
-                    **cache_payload,
-                    "message": ESCALATION_TEXT,
-                },
-            )
-            input_tokens += model_result.input_tokens
-            output_tokens += model_result.output_tokens
-            reply = EscalationDraft.model_validate_json(model_result.content).reply.strip()
-            if UNSAFE_REPLY_RE.search(reply):
-                raise ValueError("Escalation output contains unsafe text")
-            reply = prepared.restore(reply)
-            translated = True
-        except (ModelError, TimeoutError, ValidationError, ValueError):
+        if language not in ("en", *ESCALATIONS):
             logger.warning(
-                "escalation_localization_fallback",
-                extra={"event": "localization_fallback", "language": language},
+                "unsupported_escalation_language",
+                extra={"event": "unsupported_escalation_language", "language": language},
             )
 
         response = ReplyResponse(answerable=False, reply=reply, needs_human=True)
-        if translated:
-            await self._cache.set("escalation", cache_payload, response.model_dump_json())
         self._log_request(
             "reply_escalated",
             started,
@@ -283,21 +266,61 @@ class SupportService:
     async def reply(self, ticket: TicketRequest) -> ReplyResponse:
         started = time.perf_counter()
         prepared = PreparedTicket.from_ticket(ticket)
-        query = f"{prepared.subject}\n{prepared.body}".strip()
-        if not query:
+        original_query = f"{prepared.subject}\n{prepared.body}".strip()
+        if not original_query:
             self._log_request("reply_escalated", started, False, 0, 0)
             return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
+        triage = await self._triage_internal(ticket)
+        english_queries = triage.search_queries_en
+        if not english_queries:
+            return await self._escalation_response(prepared, started)
         try:
-            retrieval = await self._retriever.search(query, self._settings.retrieval_top_k)
+            if isinstance(self._retriever, ReciprocalRankFusionRetriever):
+                retrievals = await asyncio.gather(
+                    *(
+                        self._retriever.search_queries(
+                            [english_query], original_query, self._settings.retrieval_top_k
+                        )
+                        for english_query in english_queries
+                    )
+                )
+            else:
+                retrievals = await asyncio.gather(
+                    *(
+                        self._retriever.search(english_query, self._settings.retrieval_top_k)
+                        for english_query in english_queries
+                    )
+                )
         except EmbeddingError:
             logger.warning("reply_retrieval_fallback", extra={"event": "retrieval_fallback"})
             return await self._escalation_response(prepared, started)
-        self.total_embedding_tokens += retrieval.embedding_tokens
-        matches = retrieval.results
-        confidence = retrieval.confidence
-        if not query or confidence < self._settings.retrieval_confidence_threshold:
+        embedding_tokens = sum(retrieval.embedding_tokens for retrieval in retrievals)
+        self.total_embedding_tokens += embedding_tokens
+        if not retrievals or any(
+            retrieval.confidence < self._settings.retrieval_confidence_threshold
+            for retrieval in retrievals
+        ):
             return await self._escalation_response(
-                prepared, started, embedding_tokens=retrieval.embedding_tokens
+                prepared, started, embedding_tokens=embedding_tokens
+            )
+
+        unique_results: dict[tuple[str, str, str], SearchResult] = {}
+        for retrieval in retrievals:
+            for result in retrieval.results:
+                key = (result.chunk.article_id, result.chunk.heading, result.chunk.text)
+                if key not in unique_results or result.score > unique_results[key].score:
+                    unique_results[key] = result
+        matches: list[SearchResult] = []
+        per_article: dict[str, int] = {}
+        for result in sorted(unique_results.values(), key=lambda item: item.score, reverse=True):
+            count = per_article.get(result.chunk.article_id, 0)
+            if count < 2:
+                matches.append(result)
+                per_article[result.chunk.article_id] = count + 1
+        confidence = min(retrieval.confidence for retrieval in retrievals)
+        if not matches:
+            return await self._escalation_response(
+                prepared, started, embedding_tokens=embedding_tokens
             )
 
         chunks = [
@@ -313,61 +336,85 @@ class SupportService:
         payload: dict[str, object] = {
             "subject": prepared.subject,
             "body": prepared.body,
+            "language": triage.language,
             "chunks": chunks,
             "confidence": round(confidence, 4),
         }
         cached = await self._cache.get("reply", payload)
         if cached is not None:
-            draft = ReplyDraft.model_validate_json(cached)
-            if not draft.answerable:
+            cached_draft = ReplyDraft.model_validate_json(cached)
+            if not cached_draft.answerable:
                 return await self._escalation_response(
                     prepared,
                     started,
-                    embedding_tokens=retrieval.embedding_tokens,
+                    embedding_tokens=embedding_tokens,
                     draft_cache_hit=True,
                 )
-            response = self._render_draft(draft, {chunk["article_id"] for chunk in chunks})
+            cached_response = self._render_draft(
+                cached_draft, {chunk["article_id"] for chunk in chunks}
+            )
             try:
-                response.reply = prepared.restore(response.reply)
+                cached_response.reply = prepared.restore(cached_response.reply)
             except ValueError:
                 return await self._escalation_response(prepared, started, draft_cache_hit=True)
-            self._log_request("reply_complete", started, True, 0, 0, retrieval.embedding_tokens)
-            return response
+            self._log_request("reply_complete", started, True, 0, 0, embedding_tokens)
+            return cached_response
 
         input_tokens = output_tokens = 0
-        try:
-            model_result = await self._call_model("reply", payload)
-            input_tokens = model_result.input_tokens
-            output_tokens = model_result.output_tokens
-            draft = ReplyDraft.model_validate_json(model_result.content)
-            allowed_ids = {str(chunk["article_id"]) for chunk in chunks}
-            if not draft.answerable:
-                await self._cache.set("reply", payload, draft.model_dump_json())
-                return await self._escalation_response(
-                    prepared,
-                    started,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    embedding_tokens=retrieval.embedding_tokens,
-                )
-            response = self._render_draft(draft, allowed_ids)
-            if UNSAFE_REPLY_RE.search(response.reply):
-                logger.warning("reply_action_promise_rejected", extra={"event": "unsafe_reply"})
-                return await self._escalation_response(
-                    prepared,
-                    started,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    embedding_tokens=retrieval.embedding_tokens,
-                )
-        except (ModelError, TimeoutError, ValidationError, ValueError):
-            logger.warning("reply_provider_fallback", extra={"event": "reply_fallback"})
+        validation_error: str | None = None
+        draft: ReplyDraft | None = None
+        response: ReplyResponse | None = None
+        reply_validated = False
+        allowed_ids = {str(chunk["article_id"]) for chunk in chunks}
+        for attempt in range(2):
+            try:
+                model_result = await self._call_model("reply", payload, validation_error)
+                input_tokens += model_result.input_tokens
+                output_tokens += model_result.output_tokens
+                draft = ReplyDraft.model_validate_json(model_result.content)
+                if not draft.answerable:
+                    return await self._escalation_response(
+                        prepared,
+                        started,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        embedding_tokens=embedding_tokens,
+                    )
+                response = self._render_draft(draft, allowed_ids)
+                if UNSAFE_REPLY_RE.search(response.reply):
+                    logger.warning(
+                        "reply_action_promise_rejected", extra={"event": "unsafe_reply"}
+                    )
+                    return await self._escalation_response(
+                        prepared,
+                        started,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        embedding_tokens=embedding_tokens,
+                    )
+                if not language_matches(response.reply, triage.language):
+                    validation_error = "The reply language must match the ticket language."
+                    if attempt == 0:
+                        continue
+                    raise ValueError(validation_error)
+                validation_error = None
+                reply_validated = True
+                break
+            except (ValidationError, ValueError) as exc:
+                validation_error = str(exc)[:1500]
+                if attempt == 0:
+                    continue
+                logger.warning("reply_validation_fallback", extra={"event": "reply_fallback"})
+            except (ModelError, TimeoutError):
+                logger.warning("reply_provider_fallback", extra={"event": "reply_fallback"})
+                break
+        if not reply_validated or draft is None or response is None or not draft.answerable:
             return await self._escalation_response(
                 prepared,
                 started,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
-                embedding_tokens=retrieval.embedding_tokens,
+                embedding_tokens=embedding_tokens,
             )
 
         await self._cache.set("reply", payload, draft.model_dump_json())
@@ -380,7 +427,7 @@ class SupportService:
                 started,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
-                embedding_tokens=retrieval.embedding_tokens,
+                embedding_tokens=embedding_tokens,
             )
         self._log_request(
             "reply_complete",
@@ -388,7 +435,7 @@ class SupportService:
             False,
             input_tokens,
             output_tokens,
-            retrieval.embedding_tokens,
+            embedding_tokens,
         )
         return response
 

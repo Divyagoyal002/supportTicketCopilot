@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Literal
 
@@ -44,6 +45,20 @@ class TriageResponse(BaseModel):
     summary: str = Field(min_length=1, max_length=240)
     needs_human: bool = False
 
+    @model_validator(mode="before")
+    @classmethod
+    def validate_language_tag(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        language = value.get("language")
+        if (
+            isinstance(language, str)
+            and language != "unknown"
+            and re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", language) is None
+        ):
+            raise ValueError("language must be a BCP 47 tag")
+        return value
+
     @model_validator(mode="after")
     def normalize_summary_and_secondary_categories(self) -> TriageResponse:
         self.summary = " ".join(self.summary.split())
@@ -53,6 +68,24 @@ class TriageResponse(BaseModel):
             )
         )
         return self
+
+
+class TriageDraft(TriageResponse):
+    """Internal model output with English retrieval queries; never returned by the API."""
+
+    search_queries_en: list[str] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def normalize_search_queries(self) -> TriageDraft:
+        self.search_queries_en = list(
+            dict.fromkeys(query.strip() for query in self.search_queries_en if query.strip())
+        )
+        if any(len(query) > 160 for query in self.search_queries_en):
+            raise ValueError("English search queries must be short")
+        return self
+
+    def public_response(self) -> TriageResponse:
+        return TriageResponse.model_validate(self.model_dump(exclude={"search_queries_en"}))
 
 
 class Claim(BaseModel):

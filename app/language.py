@@ -36,6 +36,10 @@ ESCALATIONS: dict[str, str] = {
         "खेद है, मुझे इसका समाधान करने के लिए सहायता केंद्र में विश्वसनीय जानकारी नहीं मिली। "
         "कृपया सहायता एजेंट से संपर्क करें।"
     ),
+    "hi-Latn": (
+        "Maaf kijiye, mujhe help centre mein is sawal ka pakka jawab nahi mila. "
+        "Kripya support agent se madad lein."
+    ),
     "id": (
         "Maaf, saya tidak menemukan panduan yang dapat diandalkan di pusat bantuan untuk "
         "masalah ini. Silakan hubungi agen dukungan."
@@ -95,6 +99,10 @@ _WORD_MARKERS: dict[str, tuple[str, ...]] = {
         " necesito ",
         " cliente ",
         " no he recibido ",
+    ),
+    "hi-Latn": (
+        " mujhe ", " mera ", " meri ", " hai ", " hain ", " kaise ", " karna ",
+        " chahiye ", " ek teammate ", " ko ", " se ", " mein ",
     ),
     "fr": (
         " bonjour ",
@@ -166,3 +174,14 @@ def detect_language(text: str) -> str:
 def escalation_for_language(language: str) -> str:
     """Choose a fixed, non-generative escalation in the detected language."""
     return ESCALATIONS.get(language, ENGLISH_ESCALATION)
+
+
+def language_matches(text: str, language: str) -> bool:
+    """Check the generated reply language, skipping very short text and unknown targets."""
+    if language in ("unknown", "und") or len(text.split()) < 4:
+        return True
+    target = language.split("-", maxsplit=1)[0].lower()
+    detected = detect_language(text)
+    if target == "hi" and detected == "hi-Latn":
+        return True
+    return detected.split("-", maxsplit=1)[0].lower() == target

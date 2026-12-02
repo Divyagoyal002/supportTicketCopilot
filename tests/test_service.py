@@ -19,8 +19,13 @@ from tests.fakes import GroundedFakeModel
 
 
 class FakeModel:
-    def __init__(self, responses: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        responses: Sequence[str] = (),
+        response_task: Task = "triage",
+    ) -> None:
         self.responses = list(responses)
+        self.response_task = response_task
         self.calls = 0
         self.tasks: list[Task] = []
         self.validation_errors: list[str | None] = []
@@ -31,10 +36,11 @@ class FakeModel:
         payload: dict[str, object],
         validation_error: str | None = None,
     ) -> ModelResult:
-        del payload
         self.calls += 1
         self.tasks.append(task)
         self.validation_errors.append(validation_error)
+        if task != self.response_task:
+            return await GroundedFakeModel().complete(task, payload, validation_error)
         if not self.responses:
             raise ModelError("no fake response")
         return ModelResult(content=self.responses.pop(0), input_tokens=11, output_tokens=7)
@@ -158,6 +164,7 @@ async def test_identical_triage_request_hits_cache() -> None:
             "language": "en",
             "summary": "Invoice copy requested",
             "needs_human": False,
+            "search_queries_en": ["invoice receipt"],
         }
     )
     model = FakeModel([response])
@@ -198,7 +205,20 @@ async def test_reply_restores_pii_but_model_receives_placeholder() -> None:
                         }
                     )
                 )
-            return ModelResult(content="{}")
+            return ModelResult(
+                content=json.dumps(
+                    {
+                        "category": "billing",
+                        "secondary_categories": [],
+                        "urgency": "low",
+                        "sentiment": "neutral",
+                        "language": "en",
+                        "summary": "Invoice help",
+                        "needs_human": False,
+                        "search_queries_en": ["invoice PDF"],
+                    }
+                )
+            )
 
     model = PiiAwareFake()
     ticket = TicketRequest(subject="Invoice help", body="Send it to alex@example.com")
@@ -226,7 +246,8 @@ async def test_reply_deduplicates_article_citations() -> None:
                     "follow_up_question": "",
                 }
             )
-        ]
+        ],
+        response_task="reply",
     )
     result = await make_service(model).reply(
         TicketRequest(subject="Invoice download", body="How can I find the invoice PDF?")
@@ -252,7 +273,8 @@ async def test_action_promise_escalates_without_repeating_the_promise() -> None:
                     "follow_up_question": "",
                 }
             )
-        ]
+        ],
+        response_task="reply",
     )
     result = await make_service(model).reply(
         TicketRequest(subject="Refund request", body="Please refund my latest payment.")
@@ -297,6 +319,7 @@ async def test_multiple_issues_return_secondary_category() -> None:
                         "language": "en",
                         "summary": "Payment and dashboard issues",
                         "needs_human": False,
+                        "search_queries_en": ["invoice payment and dashboard bug"],
                     }
                 )
             ]
@@ -316,7 +339,7 @@ async def test_non_english_ticket_gets_spanish_reply_and_english_article_id() ->
     )
 
     assert result.answerable is True
-    assert "La guía" in result.reply
+    assert "La factura" in result.reply
     assert "[KB-001]" in result.reply
 
 
@@ -354,7 +377,7 @@ async def test_unrelated_spanish_shipping_ticket_is_other_and_escalates_in_spani
 
 
 @pytest.mark.asyncio
-async def test_low_confidence_escalation_uses_model_output_in_ticket_language() -> None:
+async def test_low_confidence_escalation_uses_reviewed_template() -> None:
     class EmptyRetriever:
         async def initialize(self) -> None:
             return None
@@ -363,11 +386,7 @@ async def test_low_confidence_escalation_uses_model_output_in_ticket_language() 
             del query, top_k
             return SearchResponse(results=[], confidence=0.0)
 
-    french_message = (
-        "Je ne trouve pas d’informations fiables dans le centre d’aide. "
-        "Veuillez contacter le support."
-    )
-    model = FakeModel([json.dumps({"reply": french_message}, ensure_ascii=False)])
+    model = FakeModel(response_task="reply")
     service = SupportService(
         model,
         EmptyRetriever(),
@@ -383,8 +402,11 @@ async def test_low_confidence_escalation_uses_model_output_in_ticket_language() 
 
     assert result.answerable is False
     assert result.needs_human is True
-    assert result.reply == french_message
-    assert model.tasks == ["escalation"]
+    assert result.reply == (
+        "Je suis désolé, mais je ne trouve pas d’informations fiables dans le centre d’aide "
+        "pour résoudre ce problème. Veuillez contacter le support."
+    )
+    assert "escalation" not in model.tasks
 
 
 def test_prepared_ticket_keeps_original_pii_mapping_request_local() -> None:

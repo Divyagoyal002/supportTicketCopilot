@@ -76,10 +76,18 @@ class OpenAICompatibleClient:
                 "for a product capability not documented as available. Requests about physical "
                 "orders, shipments, delivery, or package tracking unrelated to this SaaS product "
                 "are other. Do not force an unrelated request into billing or account. Allowed "
-                "categories: billing, bug, how_to, account, "
-                "feature_request, other. Urgency: low, medium, high, critical. Include secondary "
-                "categories when multiple issues are present. Return fields category, "
-                "secondary_categories, urgency, sentiment, language, summary, needs_human."
+                "categories: billing, bug, how_to, account, feature_request, other. Choose the "
+                "primary category for the issue blocking the customer most and put other issues "
+                "in secondary_categories. Urgency rubric: critical means outage, data loss, "
+                "security compromise, or many users blocked now; high means a core function or "
+                "payment is broken with no workaround; medium means degraded service, "
+                "a workaround, or a time-bound account/billing issue; low means a question, "
+                "how-to, or feature request. Tier does not change issue meaning or urgency "
+                "by itself. Write summary in "
+                "English. Set language to a BCP 47 tag. Provide one short English "
+                "search_queries_en query per distinct issue. Return fields category, "
+                "secondary_categories, urgency, sentiment, language, summary, needs_human, "
+                "search_queries_en."
             )
         elif task == "reply":
             system += (
