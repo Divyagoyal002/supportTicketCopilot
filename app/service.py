@@ -386,18 +386,21 @@ class SupportService:
                     embedding_tokens=embedding_tokens,
                     draft_cache_hit=True,
                 )
-            cached_response = self._render_draft(
-                cached_draft, {chunk["article_id"] for chunk in chunks}
-            )
-            cached_response.needs_human = triage.needs_human or bool(
-                ACTION_REQUEST_RE.search(f"{ticket.subject}\n{ticket.body}")
-            )
-            try:
-                cached_response.reply = prepared.restore(cached_response.reply)
-            except ValueError:
-                return await self._escalation_response(prepared, started, draft_cache_hit=True)
-            self._log_request("reply_complete", started, True, 0, 0, embedding_tokens)
-            return cached_response
+            if self._draft_language_error(cached_draft, triage.language) is None:
+                cached_response = self._render_draft(
+                    cached_draft, {chunk["article_id"] for chunk in chunks}
+                )
+                cached_response.needs_human = triage.needs_human or bool(
+                    ACTION_REQUEST_RE.search(f"{ticket.subject}\n{ticket.body}")
+                )
+                try:
+                    cached_response.reply = prepared.restore(cached_response.reply)
+                except ValueError:
+                    return await self._escalation_response(
+                        prepared, started, draft_cache_hit=True
+                    )
+                self._log_request("reply_complete", started, True, 0, 0, embedding_tokens)
+                return cached_response
 
         input_tokens = output_tokens = 0
         validation_error: str | None = None
@@ -434,8 +437,9 @@ class SupportService:
                 response.needs_human = triage.needs_human or bool(
                     ACTION_REQUEST_RE.search(f"{ticket.subject}\n{ticket.body}")
                 )
-                if not language_matches(response.reply, triage.language):
-                    validation_error = "The reply language must match the ticket language."
+                language_error = self._draft_language_error(draft, triage.language)
+                if language_error is not None:
+                    validation_error = language_error
                     if attempt == 0:
                         continue
                     raise ValueError(validation_error)
@@ -487,6 +491,17 @@ class SupportService:
             embedding_tokens,
         )
         return response
+
+    @staticmethod
+    def _draft_language_error(draft: ReplyDraft, language: str) -> str | None:
+        for index, claim in enumerate(draft.claims, start=1):
+            if not language_matches(claim.text, language):
+                return f"Claim {index} must be written in the customer's language."
+        if draft.follow_up_question and not language_matches(
+            draft.follow_up_question, language
+        ):
+            return "The follow_up_question must be written in the customer's language."
+        return None
 
     @staticmethod
     def _render_draft(draft: ReplyDraft, allowed_ids: set[str]) -> ReplyResponse:

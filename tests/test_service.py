@@ -389,14 +389,14 @@ def test_model_output_schemas_reject_extra_fields() -> None:
             }
         )
 
-    with pytest.raises(ValueError):
-        ReplyDraft.model_validate(
-            {
-                "answerable": True,
-                "claims": [{"text": "Invoice facts", "article_ids": ["KB-001"]}],
-                "follow_up_question": "Your refund is already processed?",
-            }
-        )
+    draft = ReplyDraft.model_validate(
+        {
+            "answerable": True,
+            "claims": [{"text": "Invoice facts", "article_ids": ["KB-001"]}],
+            "follow_up_question": "Would you like more help?",
+        }
+    )
+    assert draft.follow_up_question == "Would you like more help?"
     with pytest.raises(ValueError):
         ReplyDraft.model_validate(
             {"answerable": False, "claims": [], "follow_up_question": "", "extra": 1}

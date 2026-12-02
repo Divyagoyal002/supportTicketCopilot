@@ -105,9 +105,14 @@ class OpenAICompatibleClient:
                 "or technology is supported and the chunks do not name it, "
                 "do not give setup steps; "
                 "return answerable=false so the ticket is escalated. "
-                "Reply in the customer's language. "
-                "Keep placeholders unchanged. Every factual sentence must be a claim with article "
-                "IDs. Do not add uncited prose. Return fields answerable and claims."
+                "Write every claim and any follow_up_question in the customer's language. "
+                "Keep placeholders, article IDs, product names, and menu labels "
+                "exactly as supplied. "
+                "Do not repeat the same fact in separate claims. A follow_up_question, if present, "
+                "must be a non-factual clarifying question in that language. "
+                "Every factual sentence "
+                "must be a claim with article IDs. Do not add uncited prose. Return fields "
+                "answerable, claims, and follow_up_question."
             )
         else:
             system += (

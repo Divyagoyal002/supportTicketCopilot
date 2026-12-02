@@ -143,7 +143,99 @@ async def test_reply_retries_once_when_generated_language_does_not_match() -> No
     assert result.citations == ["KB-001"]
 
 
+@pytest.mark.asyncio
+async def test_spanish_claims_are_checked_separately_from_follow_up() -> None:
+    class MixedLanguageReplyModel:
+        def __init__(self, always_english: bool = False) -> None:
+            self.always_english = always_english
+            self.reply_attempts = 0
+            self.reply_validation_errors: list[str | None] = []
+            self.reply_languages: list[str] = []
+
+        async def complete(
+            self,
+            task: Task,
+            payload: dict[str, object],
+            validation_error: str | None = None,
+        ) -> ModelResult:
+            if task == "triage":
+                return ModelResult(
+                    content=json.dumps(
+                        {
+                            "category": "billing",
+                            "secondary_categories": [],
+                            "urgency": "low",
+                            "sentiment": "neutral",
+                            "language": "spanish",
+                            "summary": "Factura no disponible",
+                            "needs_human": False,
+                            "search_queries_en": ["download invoice PDF"],
+                        }
+                    )
+                )
+            if task == "reply":
+                self.reply_attempts += 1
+                self.reply_validation_errors.append(validation_error)
+                self.reply_languages.append(str(payload["language"]))
+                claim = (
+                    "Download the invoice PDF from Billing."
+                    if self.always_english or self.reply_attempts == 1
+                    else "Puedes descargar la factura PDF desde Billing."
+                )
+                return ModelResult(
+                    content=json.dumps(
+                        {
+                            "answerable": True,
+                            "claims": [{"text": claim, "article_ids": ["KB-001"]}],
+                            "follow_up_question": "¿Necesitas más ayuda con esto?",
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            return ModelResult(content=json.dumps({"reply": "Contacta con soporte."}))
+
+    from app.retrieval import HybridRetriever, load_markdown_chunks
+
+    def make_spanish_service(
+        model: MixedLanguageReplyModel,
+    ) -> SupportService:
+        return SupportService(
+            model,
+            HybridRetriever(load_markdown_chunks(__import__("pathlib").Path("kb"))),
+            Settings(
+                _env_file=None,
+                model_backend="openai_compatible",
+                model_api_key="test-key",
+                retrieval_confidence_threshold=0.0,
+            ),
+        )
+
+    ticket = TicketRequest(
+        subject="La factura no aparece",
+        body="No encuentro el PDF de mi última factura. ¿Dónde puedo descargarlo?",
+    )
+    model = MixedLanguageReplyModel()
+    result = await make_spanish_service(model).reply(ticket)
+
+    assert model.reply_attempts == 2
+    assert model.reply_languages == ["es", "es"]
+    assert model.reply_validation_errors[0] is None
+    assert model.reply_validation_errors[1] is not None
+    assert "Puedes descargar" in result.reply
+    assert "Download the invoice" not in result.reply
+    assert "Billing" in result.reply
+    assert "[KB-001]" in result.reply
+    assert result.answerable is True
+
+    always_english_model = MixedLanguageReplyModel(always_english=True)
+    escalated = await make_spanish_service(always_english_model).reply(ticket)
+    assert always_english_model.reply_attempts == 2
+    assert escalated.answerable is False
+    assert escalated.needs_human is True
+
+
 def test_language_check_recognizes_supported_non_english_and_hinglish() -> None:
     assert language_matches("La factura está disponible en Billing.", "es")
     assert language_matches("Mujhe invoice download karna hai.", "hi-Latn")
     assert not language_matches("Download your invoice from Billing.", "es")
+    assert language_matches("La factura está disponible en Billing.", "spanish")

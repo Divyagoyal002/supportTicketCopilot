@@ -123,6 +123,33 @@ _WORD_MARKERS: dict[str, tuple[str, ...]] = {
     "uk": (" будь ласка ", " замовлення ", " обліковий запис ", " не "),
 }
 
+_LANGUAGE_ALIASES = {
+    "english": "en",
+    "spanish": "es",
+    "hindi": "hi",
+    "hinglish": "hi-Latn",
+}
+
+
+def normalize_language_code(language: str) -> str:
+    """Normalize common language names and BCP 47 tags to stable language codes."""
+    normalized = language.strip().replace("_", "-")
+    alias = _LANGUAGE_ALIASES.get(normalized.casefold())
+    if alias is not None:
+        return alias
+    parts = normalized.split("-")
+    if not parts or not parts[0]:
+        return "unknown"
+    canonical = [parts[0].lower()]
+    for part in parts[1:]:
+        if len(part) == 4:
+            canonical.append(part.title())
+        elif len(part) == 2:
+            canonical.append(part.upper())
+        else:
+            canonical.append(part)
+    return "-".join(canonical)
+
 
 def detect_language(text: str) -> str:
     """Return a best-effort language code without a network call."""
@@ -178,6 +205,7 @@ def escalation_for_language(language: str) -> str:
 
 def language_matches(text: str, language: str) -> bool:
     """Check the generated reply language, skipping very short text and unknown targets."""
+    language = normalize_language_code(language)
     if language in ("unknown", "und") or len(text.split()) < 4:
         return True
     target = language.split("-", maxsplit=1)[0].lower()

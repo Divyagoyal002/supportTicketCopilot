@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.language import normalize_language_code
+
 
 class Category(StrEnum):
     BILLING = "billing"
@@ -51,12 +53,14 @@ class TriageResponse(BaseModel):
         if not isinstance(value, dict):
             return value
         language = value.get("language")
-        if (
-            isinstance(language, str)
-            and language != "unknown"
-            and re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", language) is None
-        ):
-            raise ValueError("language must be a BCP 47 tag")
+        if isinstance(language, str):
+            language = normalize_language_code(language)
+            value["language"] = language
+            if (
+                language != "unknown"
+                and re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", language) is None
+            ):
+                raise ValueError("language must be a BCP 47 tag")
         return value
 
     @model_validator(mode="after")
@@ -100,7 +104,7 @@ class ReplyDraft(BaseModel):
 
     answerable: bool
     claims: list[Claim] = Field(default_factory=list)
-    follow_up_question: str = Field(default="", max_length=0)
+    follow_up_question: str = Field(default="", max_length=300)
 
     @model_validator(mode="after")
     def require_cited_claims_when_answerable(self) -> ReplyDraft:
