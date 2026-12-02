@@ -105,6 +105,16 @@ and your model quota before running the full evaluation. Set
 `COST_PER_MILLION_INPUT_TOKENS_USD` and `COST_PER_MILLION_OUTPUT_TOKENS_USD` to estimate token cost
 in reports; the estimate is not an Azure bill.
 
+The sample cost settings use the Azure Global Standard reference rates for the configured models:
+GPT-4.1 mini at $0.40 per million input tokens and $1.60 per million output tokens, and
+`text-embedding-3-small` at $0.02 per million input tokens. Azure Retail Prices vary by deployment
+SKU and region. These are reference estimates, not a statement of the rate on this subscription;
+check the [Azure OpenAI pricing page](https://azure.microsoft.com/en-us/pricing/details/azure-openai/)
+or the [Azure Retail Prices API](https://prices.azure.com/api/retail/prices) for the deployment in
+use. The evaluator records token totals and calculates the estimated cost from these rates. For a
+different model or deployment SKU, set the three `COST_PER_MILLION_*_TOKENS_USD` variables to the
+matching input, output, and embedding rates.
+
 OpenRouter is still supported with `MODEL_BACKEND=openrouter`, `MODEL_API_KEY`, and the
 comma-separated `MODEL_FALLBACK_MODELS` list. It uses the `models` fallback request extension. For
 another OpenAI-compatible provider, use `MODEL_BACKEND=openai_compatible`, `MODEL_BASE_URL`,
@@ -123,7 +133,7 @@ Every model call is made through the `ModelClient` interface. Invalid triage out
 - Run `make eval-retrieval` to compare BM25 + TF-IDF, Azure vector cosine, and RRF on both the original 60 tickets and the same 30 challenging paraphrases. The report includes hit-rate@1, hit-rate@k, MRR, and challenging-set misses. This command makes embedding requests only (no chat completion calls), writes `retrieval_comparison.md`, and estimates embedding cost when `COST_PER_MILLION_EMBEDDING_TOKENS_USD` is configured. The comparison uses synthetic data and should guide the next experiment, not be treated as production evidence.
 - Reply generation receives the top four chunks by default. Model output separates factual claims and article IDs; the service rejects citations outside the retrieved set, deduplicates citations, and renders each claim with its article ID.
 - `app/evaluation.py` reports classification and urgency metrics, retrieval hit-rate@k, a citation/support sanity check, latency, and estimated token cost. The groundedness check requires existing article IDs and lexical overlap between each reply line and its cited article. It does not establish entailment.
-- JSON logs carry a request ID, latency, cache status, token counts, and estimated cost. A supplied request ID is accepted only when it has UUID form; otherwise the service generates one.
+- Logs are single-line JSON with UTC timestamps, severity, event name, and request ID. HTTP completion records include method, route, status, and latency; model records include cache status, token counts, retrieval mode, and estimated cost. Unhandled failures record the exception type without logging exception text, request bodies, or PII. Uvicorn's plain access log is disabled so each request has one structured completion record. A valid `X-Request-ID` is echoed in the response and used to correlate request logs; otherwise the service generates one.
 
 ## Data
 
@@ -145,12 +155,31 @@ Run the 60 labeled examples and update the committed report with:
 make eval
 ```
 
-Without provider settings, the run measures the offline baseline and reports zero provider token
-cost. With Azure chat configured, evaluation makes two chat requests per labeled ticket (120 calls
-total), in addition to any embedding calls. This consumes deployment quota and Azure credits. Use
-`make eval-retrieval` first to compare retrieval without those chat calls. See
-[eval_results.md](./eval_results.md) for the committed offline run. To force it offline even when
-`.env` configures Azure, run `MODEL_BACKEND=local RETRIEVAL_BACKEND=lexical make eval`.
+Without provider settings, the run measures the offline baseline; the local model reports no
+provider token usage. With Azure chat configured, evaluation makes up to two chat requests per
+labeled ticket (120 calls total), in addition to embedding calls. This consumes deployment quota
+and Azure credits. Use `make eval-retrieval` first to compare retrieval without chat calls. The
+committed [eval_results.md](./eval_results.md) records the Azure-backed run, its measured token
+usage, and a cost estimate using the rates documented above. The test data is synthetic, so the
+scores are a development signal, not a production quality estimate. To force evaluation offline
+when `.env` configures Azure, run `MODEL_BACKEND=local RETRIEVAL_BACKEND=lexical make eval`.
+
+Latest Azure run from [`eval_results.md`](./eval_results.md):
+
+| Metric | Result |
+|---|---:|
+| Category accuracy | 0.800 |
+| Urgency accuracy | 0.767 |
+| Retrieval hit-rate@4 | 0.950 |
+| Grounded answer pass rate | 50/58 (0.862) |
+| Grounded claim lines | 150/158 (0.949) |
+| Average triage + reply latency | 6813.89 ms/ticket |
+| Estimated model + embedding cost | $0.03498168 total ($0.00058303/ticket) |
+
+This run used 34,515 chat input tokens, 13,205 chat output tokens, and 2,384 embedding tokens.
+Its cost is an estimate using the Azure Global Standard reference rates documented above; it is
+not an invoice or proof of the subscription's exact rate. The groundedness check measures citation
+existence and lexical overlap, not whether a cited article logically supports each claim.
 
 ## Tests and static checks
 

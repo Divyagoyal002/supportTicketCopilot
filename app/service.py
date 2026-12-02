@@ -134,9 +134,10 @@ class SupportService:
         embedding_tokens: int = 0,
     ) -> None:
         cost = (
-            input_tokens * self._settings.cost_per_million_input_tokens_usd
-            + output_tokens * self._settings.cost_per_million_output_tokens_usd
-            + embedding_tokens * self._settings.cost_per_million_embedding_tokens_usd
+            input_tokens * self._settings.effective_cost_per_million_input_tokens_usd
+            + output_tokens * self._settings.effective_cost_per_million_output_tokens_usd
+            + embedding_tokens
+            * self._settings.effective_cost_per_million_embedding_tokens_usd
         ) / 1_000_000
         logger.info(
             event,

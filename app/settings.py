@@ -103,6 +103,34 @@ class Settings(BaseSettings):
         return bool(self.embedding_endpoint and secret and secret.get_secret_value().strip())
 
     @property
+    def effective_cost_per_million_input_tokens_usd(self) -> float:
+        if self.cost_per_million_input_tokens_usd > 0:
+            return self.cost_per_million_input_tokens_usd
+        if self.model_backend == "azure_openai" and self.model_name.lower().startswith(
+            "gpt-4.1-mini"
+        ):
+            return 0.40
+        return 0.0
+
+    @property
+    def effective_cost_per_million_output_tokens_usd(self) -> float:
+        if self.cost_per_million_output_tokens_usd > 0:
+            return self.cost_per_million_output_tokens_usd
+        if self.model_backend == "azure_openai" and self.model_name.lower().startswith(
+            "gpt-4.1-mini"
+        ):
+            return 1.60
+        return 0.0
+
+    @property
+    def effective_cost_per_million_embedding_tokens_usd(self) -> float:
+        if self.cost_per_million_embedding_tokens_usd > 0:
+            return self.cost_per_million_embedding_tokens_usd
+        if self.embedding_deployment.lower().startswith("text-embedding-3-small"):
+            return 0.02
+        return 0.0
+
+    @property
     def fallback_model_ids(self) -> tuple[str, ...]:
         """Return a clean, de-duplicated fallback list from the comma-separated setting."""
         return tuple(

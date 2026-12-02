@@ -87,3 +87,18 @@ def test_azure_embedding_settings_can_reuse_chat_resource_credentials() -> None:
     assert settings.embedding_endpoint == "https://example.openai.azure.com"
     assert settings.embedding_api_key is not None
     assert settings.embedding_api_key.get_secret_value() == "test-key"
+
+
+def test_azure_default_reference_rates_are_used_when_rates_are_zero() -> None:
+    settings = Settings(
+        _env_file=None,
+        model_backend="azure_openai",
+        model_name="gpt-4.1-mini",
+        azure_openai_endpoint="https://example.openai.azure.com",
+        azure_openai_api_key="test-key",
+        embedding_deployment="text-embedding-3-small",
+    )
+
+    assert settings.effective_cost_per_million_input_tokens_usd == 0.40
+    assert settings.effective_cost_per_million_output_tokens_usd == 1.60
+    assert settings.effective_cost_per_million_embedding_tokens_usd == 0.02

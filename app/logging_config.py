@@ -24,6 +24,10 @@ class JsonFormatter(logging.Formatter):
             "event",
             "cache_hit",
             "latency_ms",
+            "method",
+            "route",
+            "status_code",
+            "error_type",
             "input_tokens",
             "output_tokens",
             "embedding_tokens",
@@ -39,6 +43,18 @@ def configure_logging() -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
-    root.handlers.clear()
-    root.addHandler(handler)
+    root.handlers[:] = [handler]
     root.setLevel(logging.INFO)
+
+    for name in ("uvicorn", "uvicorn.error"):
+        server_logger = logging.getLogger(name)
+        server_logger.handlers.clear()
+        server_logger.propagate = True
+
+    access_logger = logging.getLogger("uvicorn.access")
+    access_logger.handlers.clear()
+    access_logger.propagate = False
+    access_logger.disabled = True
+
+    # The service emits its own request summary; suppress per-call transport noise.
+    logging.getLogger("httpx").setLevel(logging.WARNING)

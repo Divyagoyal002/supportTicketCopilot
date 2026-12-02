@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -26,3 +28,27 @@ async def test_request_id_header_is_returned_and_invalid_value_is_replaced() -> 
     assert response.status_code == 200
     assert response.headers["X-Request-ID"] != "person@example.com"
     assert len(response.headers["X-Request-ID"]) == 36
+
+
+@pytest.mark.asyncio
+async def test_request_completion_log_is_json_and_correlated(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app = create_app(Settings(model_backend="local"), LocalModelClient())
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/health")
+
+    logged_events = [
+        json.loads(line)
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith("{")
+    ]
+    request_event = next(
+        event for event in logged_events if event.get("event") == "http_request_complete"
+    )
+
+    assert request_event["request_id"] == response.headers["X-Request-ID"]
+    assert request_event["method"] == "GET"
+    assert request_event["path"] == "/health"
+    assert request_event["status_code"] == 200

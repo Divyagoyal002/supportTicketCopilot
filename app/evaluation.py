@@ -268,19 +268,33 @@ async def run_evaluation(settings: Settings | None = None) -> str:
     )
     average_cost = (
         (
-            service.total_input_tokens * app_settings.cost_per_million_input_tokens_usd
-            + service.total_output_tokens * app_settings.cost_per_million_output_tokens_usd
+            service.total_input_tokens
+            * app_settings.effective_cost_per_million_input_tokens_usd
+            + service.total_output_tokens
+            * app_settings.effective_cost_per_million_output_tokens_usd
             + (
                 service.total_embedding_tokens
                 + getattr(retriever, "index_embedding_tokens", 0)
             )
-            * app_settings.cost_per_million_embedding_tokens_usd
+            * app_settings.effective_cost_per_million_embedding_tokens_usd
         )
         / 1_000_000
         / max(1, len(labels))
     )
     total_embedding_tokens = service.total_embedding_tokens + getattr(
         retriever, "index_embedding_tokens", 0
+    )
+    total_cost = average_cost * max(1, len(labels))
+    pricing_assumption = (
+        "Azure Global Standard reference rates: GPT-4.1 mini $0.40/M input and $1.60/M output; "
+        "text-embedding-3-small $0.02/M input. Override the COST_PER_MILLION_* settings for "
+        "your deployment SKU/region or a different model."
+        if app_settings.model_backend == "azure_openai"
+        and app_settings.model_name.lower().startswith("gpt-4.1-mini")
+        and app_settings.embedding_deployment.lower().startswith("text-embedding-3-small")
+        else (
+            "Rates come from COST_PER_MILLION_* settings; zero rates mean cost is unavailable."
+        )
     )
     class_table = "\n".join(
         f"| {name} | {metrics.precision:.3f} | {metrics.recall:.3f} | {metrics.support} |"
@@ -319,8 +333,12 @@ Confidence threshold: {app_settings.retrieval_confidence_threshold:.2f}
 | Grounded answer pass rate | {grounded_replies}/{answerable_replies} ({grounded_pass_rate:.3f}) |
 | Grounded claim lines | {grounded_claims}/{total_claims} ({grounded_share:.3f}) |
 | Average triage + reply latency | {average_latency_ms:.2f} ms/ticket |
+| Chat input tokens | {service.total_input_tokens} |
+| Chat output tokens | {service.total_output_tokens} |
 | Embedding tokens | {total_embedding_tokens} |
-| Estimated model + embedding cost | ${average_cost:.8f}/ticket |
+| Estimated model + embedding cost | ${total_cost:.8f} total (${average_cost:.8f}/ticket) |
+
+Cost estimate: {pricing_assumption}
 
 ## Category precision and recall
 
