@@ -1,0 +1,6 @@
+{"id":"extra-dev-unanswerable-01","category":"other","urgency":"low","expected_article_ids":[],"language":"en","secondary_categories":[]}
+{"id":"extra-dev-spanish-01","category":"billing","urgency":"medium","expected_article_ids":["KB-001"],"language":"es","secondary_categories":[]}
+{"id":"extra-dev-hindi-01","category":"account","urgency":"medium","expected_article_ids":["KB-009"],"language":"hi","secondary_categories":[]}
+{"id":"extra-dev-hinglish-01","category":"account","urgency":"low","expected_article_ids":["KB-010"],"language":"hi-Latn","secondary_categories":[]}
+{"id":"extra-dev-two-issue-01","category":"account","urgency":"high","expected_article_ids":["KB-008","KB-001"],"language":"en","secondary_categories":["billing"]}
+{"id":"extra-dev-long-body-01","category":"billing","urgency":"medium","expected_article_ids":["KB-001"],"language":"en","secondary_categories":[]}
