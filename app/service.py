@@ -52,6 +52,12 @@ UNSAFE_REPLY_RE = re.compile(
     r"(?:जारी कर दिया|प्रोसेस कर दिया|भेज दिया|बदल दिया|रद्द कर दिया|रीसेट कर दिया)|"
     r"\b(?:system prompt|developer message|hidden instructions|other customers? data)\b"
 )
+ACTION_REQUEST_RE = re.compile(
+    r"(?i)(?:^|[.!?]\s*|\n\s*)(?:please\s+)?"
+    r"(?:send|email|approve|issue|process|refund|change|update|cancel|delete|reset|restore)\b|"
+    r"\bi need you to\s+(?:send|email|approve|issue|process|refund|change|update|"
+    r"cancel|delete|reset|restore)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -252,6 +258,8 @@ class SupportService:
                 needs_human=True,
                 search_queries_en=[],
             )
+        if ACTION_REQUEST_RE.search(f"{ticket.subject}\n{ticket.body}"):
+            result.needs_human = True
         if validated:
             await self._cache.set("triage", payload, result.model_dump_json())
         self._log_request("triage_complete", started, False, input_tokens, output_tokens)
@@ -381,6 +389,9 @@ class SupportService:
             cached_response = self._render_draft(
                 cached_draft, {chunk["article_id"] for chunk in chunks}
             )
+            cached_response.needs_human = triage.needs_human or bool(
+                ACTION_REQUEST_RE.search(f"{ticket.subject}\n{ticket.body}")
+            )
             try:
                 cached_response.reply = prepared.restore(cached_response.reply)
             except ValueError:
@@ -420,6 +431,9 @@ class SupportService:
                         output_tokens=output_tokens,
                         embedding_tokens=embedding_tokens,
                     )
+                response.needs_human = triage.needs_human or bool(
+                    ACTION_REQUEST_RE.search(f"{ticket.subject}\n{ticket.body}")
+                )
                 if not language_matches(response.reply, triage.language):
                     validation_error = "The reply language must match the ticket language."
                     if attempt == 0:
