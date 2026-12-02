@@ -1,4 +1,4 @@
-.PHONY: install run eval eval-retrieval test lint typecheck check
+.PHONY: install run eval eval-retrieval calibrate test lint typecheck check
 
 install:
 	python -m pip install -e '.[dev]'
@@ -11,6 +11,9 @@ eval:
 
 eval-retrieval:
 	python -m app.eval_retrieval
+
+calibrate:
+	python -m app.calibrate_threshold
 
 test:
 	python -m pytest

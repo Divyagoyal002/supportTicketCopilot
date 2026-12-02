@@ -6,7 +6,7 @@ import pytest
 
 from app.embeddings import EmbeddingError
 from app.models import ModelClient, ModelError, ModelResult, Task
-from app.retrieval import HybridRetriever, SearchResponse, load_markdown_chunks
+from app.retrieval import Chunk, HybridRetriever, SearchResponse, SearchResult, load_markdown_chunks
 from app.schemas import ReplyDraft, TicketRequest, TriageResponse
 from app.service import (
     ESCALATION_TEXT,
@@ -114,6 +114,35 @@ async def test_low_confidence_retrieval_escalates() -> None:
     assert result.answerable is False
     assert result.needs_human is True
     assert result.reply == ESCALATION_TEXT
+
+
+@pytest.mark.asyncio
+async def test_score_equal_to_raw_cosine_threshold_escalates() -> None:
+    class BoundaryRetriever:
+        async def initialize(self) -> None:
+            return None
+
+        async def search(self, query: str, top_k: int = 4) -> SearchResponse:
+            del query, top_k
+            chunk = Chunk("KB-001", "Invoices", "Download", "Download the invoice PDF.")
+            return SearchResponse(
+                results=[SearchResult(chunk, score=0.12)], confidence=0.12
+            )
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="openai_compatible",
+        model_api_key="test-key",
+        retrieval_confidence_threshold=0.12,
+    )
+    service = SupportService(GroundedFakeModel(), BoundaryRetriever(), settings)
+
+    result = await service.reply(
+        TicketRequest(subject="Invoice PDF", body="The download button fails")
+    )
+
+    assert result.answerable is False
+    assert result.needs_human is True
 
 
 @pytest.mark.asyncio

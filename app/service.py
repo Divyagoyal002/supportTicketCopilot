@@ -297,7 +297,7 @@ class SupportService:
         embedding_tokens = sum(retrieval.embedding_tokens for retrieval in retrievals)
         self.total_embedding_tokens += embedding_tokens
         if not retrievals or any(
-            retrieval.confidence < self._settings.retrieval_confidence_threshold
+            retrieval.confidence <= self._settings.retrieval_confidence_threshold
             for retrieval in retrievals
         ):
             return await self._escalation_response(

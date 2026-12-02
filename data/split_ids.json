@@ -17,7 +17,8 @@
   "additional_edge_cases": {
     "development_ids": [
       "extra-dev-unanswerable-01", "extra-dev-spanish-01", "extra-dev-hindi-01",
-      "extra-dev-hinglish-01", "extra-dev-two-issue-01", "extra-dev-long-body-01"
+      "extra-dev-hinglish-01", "extra-dev-two-issue-01", "extra-dev-long-body-01",
+      "extra-dev-unanswerable-02", "extra-dev-unanswerable-03", "extra-dev-unanswerable-04"
     ],
     "holdout_ids": [
       "extra-holdout-unanswerable-01", "extra-holdout-spanish-01", "extra-holdout-hindi-01",
