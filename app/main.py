@@ -140,6 +140,17 @@ def create_app(
     app.state.retriever = retriever
     app.state.settings = app_settings
 
+    @app.get("/", include_in_schema=False)
+    async def root() -> dict[str, str]:
+        return {
+            "service": "Support Ticket Copilot",
+            "status": "ok",
+            "docs": "/docs",
+            "health": "/health",
+            "triage": "POST /triage",
+            "reply": "POST /reply",
+        }
+
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}

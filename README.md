@@ -24,7 +24,46 @@ docker compose up --build
 Compose serves the API on `http://localhost:8000`. The `.env` file is excluded from Git and the
 image build context. Without an `.env` file, Compose uses the offline local backend.
 
-The API listens on `http://localhost:8000`; interactive docs are at `/docs`. `GET /health` checks that the service is running.
+The API listens on `http://localhost:8000`; interactive docs are at `/docs`. The root URL lists the
+available endpoints, and `GET /health` checks that the service is running.
+
+## Deploy to Vercel
+
+The repository exports its FastAPI app from `app/main.py`. `vercel.json` keeps the Markdown help
+articles in the function bundle and sets a 60-second request limit for model and embedding calls.
+Vercel runs this app as a Python Function; the in-memory embedding index and request cache are
+per-instance and may be rebuilt after a cold start.
+
+1. Install and sign in to the Vercel CLI, then link the repository:
+
+   ```sh
+   npx vercel@latest login
+   npx vercel@latest
+   ```
+
+2. In the Vercel project settings, add the provider variables for Preview and Production. For Azure,
+   set `MODEL_BACKEND=azure_openai`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `MODEL_NAME`,
+   `EMBEDDING_DEPLOYMENT=text-embedding-3-small`, and `RETRIEVAL_BACKEND=auto`. If embeddings use a
+   separate Azure resource, also set `AZURE_EMBEDDING_ENDPOINT` and `AZURE_EMBEDDING_API_KEY`.
+   Store API keys as Vercel secrets; do not upload `.env` or put credentials in source control.
+
+3. Create a new preview deployment so it receives the environment variables, then test `/`,
+   `/health`, `/docs`, and both POST endpoints:
+
+   ```sh
+   npx vercel@latest
+   ```
+
+4. After checking the preview URL, publish the production deployment:
+
+   ```sh
+   npx vercel@latest --prod
+   ```
+
+Open `/docs` on the deployed URL to try the API. The current API endpoints do not require an
+application-level key, so configure Vercel Deployment Protection for a restricted demo, or add
+authentication and rate limiting before sharing it publicly. Vercel's Python runtime currently
+defaults to Python 3.12, which satisfies this project's Python 3.11+ requirement.
 
 Example request:
 
