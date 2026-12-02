@@ -226,6 +226,17 @@ class OpenAICompatibleClient:
         self._settings = settings
         self._transport = transport
 
+    def _request_url(self) -> str:
+        return f"{self._settings.model_base_url.rstrip('/')}/chat/completions"
+
+    def _request_headers(self, api_key: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+
+    def _api_key(self) -> str:
+        if self._settings.model_api_key is None:
+            return ""
+        return self._settings.model_api_key.get_secret_value()
+
     async def complete(
         self,
         task: Task,
@@ -255,11 +266,8 @@ class OpenAICompatibleClient:
         request_payload = dict(payload)
         if validation_error:
             request_payload["validation_error_to_correct"] = validation_error[:1500]
-        base_url = self._settings.model_base_url.rstrip("/")
-        api_key = (
-            self._settings.model_api_key.get_secret_value() if self._settings.model_api_key else ""
-        )
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        api_key = self._api_key()
+        headers = self._request_headers(api_key)
         body: dict[str, object] = {
             "messages": [
                 {"role": "system", "content": system},
@@ -277,7 +285,7 @@ class OpenAICompatibleClient:
                 transport=self._transport,
             ) as client:
                 response = await client.post(
-                    f"{base_url}/chat/completions", headers=headers, json=body
+                    self._request_url(), headers=headers, json=body
                 )
             if response.status_code == 429:
                 raise ModelError("Model provider rate limit reached")
@@ -301,3 +309,20 @@ class OpenAICompatibleClient:
             raise ModelError(f"Model provider returned HTTP {exc.response.status_code}") from exc
         except (AttributeError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise ModelError("Model provider returned an invalid response envelope") from exc
+
+
+class AzureOpenAIClient(OpenAICompatibleClient):
+    """Azure OpenAI v1 chat-completions adapter using a deployment name."""
+
+    def _request_url(self) -> str:
+        endpoint = self._settings.azure_openai_endpoint.rstrip("/")
+        if endpoint.endswith("/openai/v1"):
+            return f"{endpoint}/chat/completions"
+        return f"{endpoint}/openai/v1/chat/completions"
+
+    def _request_headers(self, api_key: str) -> dict[str, str]:
+        return {"api-key": api_key, "Content-Type": "application/json"}
+
+    def _api_key(self) -> str:
+        secret = self._settings.azure_openai_api_key
+        return secret.get_secret_value() if secret else ""

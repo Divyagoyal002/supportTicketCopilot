@@ -15,7 +15,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import Response
 
 from app.logging_config import configure_logging, request_id_context
-from app.models import LocalModelClient, ModelClient, OpenAICompatibleClient
+from app.models import AzureOpenAIClient, LocalModelClient, ModelClient, OpenAICompatibleClient
 from app.retrieval import HybridRetriever, load_markdown_chunks
 from app.schemas import ReplyResponse, TicketRequest, TriageResponse
 from app.service import SupportService
@@ -26,6 +26,8 @@ KB_DIR = Path(__file__).resolve().parent.parent / "kb"
 
 
 def make_model_client(settings: Settings) -> ModelClient:
+    if settings.model_backend == "azure_openai":
+        return AzureOpenAIClient(settings)
     if settings.model_backend in ("openai_compatible", "openrouter"):
         return OpenAICompatibleClient(settings)
     return LocalModelClient()

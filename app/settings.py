@@ -11,11 +11,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    model_backend: Literal["local", "openai_compatible", "openrouter"] = "local"
+    model_backend: Literal["local", "openai_compatible", "openrouter", "azure_openai"] = "local"
     model_base_url: str = "https://openrouter.ai/api/v1"
     model_name: str = "openrouter/free"
     model_fallback_models: str = ""
     model_api_key: SecretStr | None = None
+    azure_openai_endpoint: str = ""
+    azure_openai_api_key: SecretStr | None = None
     model_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
     model_max_concurrency: int = Field(default=8, ge=1, le=100)
     retrieval_top_k: int = Field(default=4, ge=1, le=20)
@@ -31,6 +33,19 @@ class Settings(BaseSettings):
             self.model_api_key is None or not self.model_api_key.get_secret_value().strip()
         ):
             raise ValueError(f"MODEL_API_KEY is required when MODEL_BACKEND={self.model_backend}")
+        if self.model_backend == "azure_openai" and (
+            self.azure_openai_api_key is None
+            or not self.azure_openai_api_key.get_secret_value().strip()
+        ):
+            raise ValueError("AZURE_OPENAI_API_KEY is required when MODEL_BACKEND=azure_openai")
+        if self.model_backend == "azure_openai" and not self.azure_openai_endpoint.strip():
+            raise ValueError("AZURE_OPENAI_ENDPOINT is required when MODEL_BACKEND=azure_openai")
+        if self.model_backend == "azure_openai" and self.model_name in (
+            "",
+            "openrouter/free",
+            "your-deployment-name",
+        ):
+            raise ValueError("MODEL_NAME must be your Azure model deployment name")
         if self.model_backend == "openrouter":
             model_ids = [self.model_name, *self.fallback_model_ids]
             has_paid_fallback = any(
