@@ -24,13 +24,15 @@ docker compose up --build
 Compose serves the API on `http://localhost:8000`. The `.env` file is excluded from Git and the
 image build context. Without an `.env` file, Compose uses the offline local backend.
 
-The API listens on `http://localhost:8000`; interactive docs are at `/docs`. The root URL lists the
-available endpoints, and `GET /health` checks that the service is running.
+The service listens on `http://localhost:8000`; the root URL opens the ticket interface,
+interactive API docs are at `/docs`, and `GET /health` checks that the service is running.
 
 ## Deploy to Vercel
 
-The repository exports its FastAPI app from `app/main.py`. `vercel.json` keeps the Markdown help
-articles in the function bundle and sets a 60-second request limit for model and embedding calls.
+The repository exports its FastAPI app from `app/main.py`. The browser interface is served from
+`app/templates/index.html` and sends same-origin requests to the existing API. `vercel.json` keeps
+the interface and Markdown help articles in the function bundle and sets a 60-second request limit
+for model and embedding calls.
 Vercel runs this app as a Python Function; the in-memory embedding index and request cache are
 per-instance and may be rebuilt after a cold start.
 

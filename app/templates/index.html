@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f5f7fb" />
+    <title>Support Ticket Copilot</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: #192338;
+        background: #f5f7fb;
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+      }
+
+      * { box-sizing: border-box; }
+      body { margin: 0; min-width: 320px; }
+      button, input, select, textarea { font: inherit; }
+      a { color: #345bd6; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 22px 28px;
+      }
+      .brand { display: flex; align-items: center; gap: 11px; font-size: 14px; font-weight: 700; }
+      .brand-mark {
+        display: grid;
+        width: 34px;
+        height: 34px;
+        place-items: center;
+        border-radius: 11px;
+        color: #fff;
+        background: #3159d8;
+        font-size: 13px;
+        letter-spacing: -.04em;
+      }
+      .docs-link { font-size: 13px; font-weight: 600; }
+      main { max-width: 1180px; margin: 0 auto; padding: 18px 28px 56px; }
+      .intro { margin: 12px 0 27px; }
+      .eyebrow { margin: 0 0 9px; color: #536aab; font-size: 11px; font-weight: 800; letter-spacing: .13em; text-transform: uppercase; }
+      h1 { margin: 0; font-size: clamp(29px, 4vw, 40px); letter-spacing: -.045em; line-height: 1.12; }
+      .intro p:last-child { max-width: 650px; margin: 12px 0 0; color: #667085; font-size: 15px; line-height: 1.6; }
+
+      .workspace { display: grid; grid-template-columns: minmax(300px, .9fr) minmax(0, 1.1fr); gap: 20px; align-items: start; }
+      .card { border: 1px solid #e5e9f2; border-radius: 16px; background: #fff; box-shadow: 0 8px 28px rgb(32 47 83 / 5%); }
+      .form-card { padding: 23px; }
+      .card-heading { margin: 0 0 5px; font-size: 17px; letter-spacing: -.02em; }
+      .card-subtitle { margin: 0 0 22px; color: #788195; font-size: 13px; line-height: 1.5; }
+      .field { display: grid; gap: 7px; margin: 0 0 17px; }
+      .field label { color: #39445b; font-size: 12px; font-weight: 700; }
+      .field input, .field select, .field textarea {
+        width: 100%;
+        border: 1px solid #dce2ed;
+        border-radius: 9px;
+        outline: none;
+        background: #fff;
+        color: #192338;
+        transition: border-color .15s, box-shadow .15s;
+      }
+      .field input, .field select { min-height: 43px; padding: 0 12px; }
+      .field textarea { min-height: 180px; padding: 11px 12px; resize: vertical; line-height: 1.55; }
+      .field input:focus, .field select:focus, .field textarea:focus { border-color: #6682e7; box-shadow: 0 0 0 3px rgb(75 108 220 / 13%); }
+      .field textarea::placeholder, .field input::placeholder { color: #a0a8b8; }
+      .counter { justify-self: end; margin-top: -3px; color: #8b93a4; font-size: 11px; }
+      .button-row { display: flex; gap: 10px; margin-top: 20px; }
+      .button {
+        min-height: 44px;
+        padding: 0 15px;
+        border: 1px solid transparent;
+        border-radius: 9px;
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 700;
+        transition: transform .15s, background .15s, opacity .15s;
+      }
+      .button:hover:not(:disabled) { transform: translateY(-1px); }
+      .button:disabled { cursor: wait; opacity: .65; }
+      .button-primary { flex: 1; color: #fff; background: #3159d8; }
+      .button-primary:hover:not(:disabled) { background: #264bc0; }
+      .button-secondary { color: #536078; border-color: #dce2ed; background: #fff; }
+      .privacy-note { margin: 16px 0 0; color: #788195; font-size: 11px; line-height: 1.5; }
+      .form-status { min-height: 18px; margin: 11px 0 0; color: #536078; font-size: 12px; }
+
+      .results { display: grid; gap: 16px; }
+      .result-card { padding: 21px 22px; }
+      .result-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+      .result-title { margin: 0; font-size: 15px; letter-spacing: -.01em; }
+      .status-pill, .tag {
+        display: inline-flex;
+        align-items: center;
+        border-radius: 999px;
+        white-space: nowrap;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: .035em;
+        text-transform: uppercase;
+      }
+      .status-pill { padding: 6px 9px; color: #5b6477; background: #f0f2f7; }
+      .status-pill.good { color: #176b50; background: #e8f6ef; }
+      .status-pill.warn { color: #946416; background: #fff4d7; }
+      .status-pill.bad { color: #a13e3e; background: #fdecec; }
+      .triage-summary { margin: 0 0 16px; color: #4f5c72; font-size: 13px; line-height: 1.6; }
+      .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .meta-item { min-width: 0; padding: 11px 12px; border: 1px solid #edf0f6; border-radius: 9px; background: #fafbfe; }
+      .meta-label { display: block; margin-bottom: 5px; color: #848da0; font-size: 10px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; }
+      .meta-value { color: #27334a; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+      .reply-text { margin: 0; color: #354158; font-size: 13px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .citations { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 17px; padding-top: 14px; border-top: 1px solid #edf0f6; }
+      .tag { padding: 6px 8px; color: #4058a4; background: #eef2ff; }
+      .empty-state { padding: 37px 25px; text-align: center; }
+      .empty-icon { display: grid; width: 42px; height: 42px; margin: 0 auto 12px; place-items: center; border-radius: 14px; color: #4665c5; background: #eef2ff; font-size: 20px; }
+      .empty-state h2 { margin: 0 0 7px; font-size: 14px; }
+      .empty-state p { max-width: 290px; margin: 0 auto; color: #7d8799; font-size: 12px; line-height: 1.6; }
+      .small-link { display: inline-block; margin-top: 12px; font-size: 11px; font-weight: 650; }
+
+      @media (max-width: 800px) {
+        .workspace { grid-template-columns: 1fr; }
+        .results { grid-row: 2; }
+      }
+      @media (max-width: 520px) {
+        .topbar { padding: 16px 18px; }
+        main { padding: 14px 18px 36px; }
+        .form-card, .result-card { padding: 18px; }
+        .button-row { flex-direction: column; }
+        .meta-grid { grid-template-columns: 1fr 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">SC</span><span>Support Ticket Copilot</span></div>
+      <a class="docs-link" href="/docs" target="_blank" rel="noreferrer">API documentation ↗</a>
+    </header>
+
+    <main>
+      <section class="intro" aria-labelledby="page-title">
+        <p class="eyebrow">Support workspace</p>
+        <h1 id="page-title">A helpful first response, faster.</h1>
+        <p>Enter a support ticket to see its category and urgency, then draft a reply grounded in the help centre.</p>
+      </section>
+
+      <div class="workspace">
+        <section class="card form-card" aria-labelledby="ticket-heading">
+          <h2 class="card-heading" id="ticket-heading">Ticket details</h2>
+          <p class="card-subtitle">Add the customer’s message and choose their plan.</p>
+          <form id="ticket-form">
+            <div class="field">
+              <label for="subject">Subject</label>
+              <input id="subject" name="subject" maxlength="500" placeholder="For example, I can’t download my invoice" />
+            </div>
+            <div class="field">
+              <label for="body">What does the customer need help with?</label>
+              <textarea id="body" name="body" maxlength="20000" placeholder="Paste the ticket message here. An empty message can also be submitted for review."></textarea>
+              <span class="counter" id="body-count">0 / 20,000</span>
+            </div>
+            <div class="field">
+              <label for="tier">Customer plan</label>
+              <select id="tier" name="customer_tier">
+                <option value="standard">Standard</option>
+                <option value="pro">Pro</option>
+                <option value="enterprise">Enterprise</option>
+              </select>
+            </div>
+            <div class="button-row">
+              <button class="button button-primary" id="submit-button" type="submit">Analyze ticket</button>
+              <button class="button button-secondary" id="clear-button" type="reset">Clear</button>
+            </div>
+            <p class="form-status" id="form-status" role="status" aria-live="polite"></p>
+            <p class="privacy-note">Common email, phone, and card-number patterns are masked before ticket text is sent to the language model.</p>
+          </form>
+        </section>
+
+        <section class="results" aria-label="Ticket analysis results">
+          <div class="card empty-state" id="empty-state">
+            <span class="empty-icon" aria-hidden="true">✦</span>
+            <h2>Your results will appear here</h2>
+            <p>Submit a ticket to see its triage and a help-centre-based reply draft.</p>
+            <a class="small-link" href="/docs" target="_blank" rel="noreferrer">Explore the API docs</a>
+          </div>
+
+          <section class="card result-card" id="triage-card" aria-labelledby="triage-heading" hidden>
+            <div class="result-title-row">
+              <h2 class="result-title" id="triage-heading">Ticket triage</h2>
+              <span class="status-pill" id="triage-status">Waiting</span>
+            </div>
+            <div id="triage-content"></div>
+          </section>
+
+          <section class="card result-card" id="reply-card" aria-labelledby="reply-heading" hidden>
+            <div class="result-title-row">
+              <h2 class="result-title" id="reply-heading">Suggested reply</h2>
+              <span class="status-pill" id="reply-status">Waiting</span>
+            </div>
+            <div id="reply-content"></div>
+          </section>
+        </section>
+      </div>
+    </main>
+
+    <script>
+      const form = document.querySelector("#ticket-form");
+      const subjectInput = document.querySelector("#subject");
+      const bodyInput = document.querySelector("#body");
+      const tierInput = document.querySelector("#tier");
+      const bodyCount = document.querySelector("#body-count");
+      const submitButton = document.querySelector("#submit-button");
+      const clearButton = document.querySelector("#clear-button");
+      const formStatus = document.querySelector("#form-status");
+      const emptyState = document.querySelector("#empty-state");
+      const triageCard = document.querySelector("#triage-card");
+      const triageStatus = document.querySelector("#triage-status");
+      const triageContent = document.querySelector("#triage-content");
+      const replyCard = document.querySelector("#reply-card");
+      const replyStatus = document.querySelector("#reply-status");
+      const replyContent = document.querySelector("#reply-content");
+
+      function makeElement(tag, className, text) {
+        const element = document.createElement(tag);
+        if (className) element.className = className;
+        if (text !== undefined) element.textContent = text;
+        return element;
+      }
+
+      function setStatus(element, text, tone) {
+        element.textContent = text;
+        element.className = `status-pill${tone ? ` ${tone}` : ""}`;
+      }
+
+      function addMeta(parent, label, value) {
+        const item = makeElement("div", "meta-item");
+        item.append(makeElement("span", "meta-label", label));
+        item.append(makeElement("span", "meta-value", value || "Not provided"));
+        parent.append(item);
+      }
+
+      function renderTriage(data) {
+        triageContent.replaceChildren();
+        triageContent.append(makeElement("p", "triage-summary", data.summary));
+        const grid = makeElement("div", "meta-grid");
+        addMeta(grid, "Category", data.category);
+        addMeta(grid, "Other categories", (data.secondary_categories || []).join(", ") || "None");
+        addMeta(grid, "Urgency", data.urgency);
+        addMeta(grid, "Sentiment", data.sentiment);
+        addMeta(grid, "Language", data.language);
+        addMeta(grid, "Next step", data.needs_human ? "Support agent review" : "Ready for review");
+        triageContent.append(grid);
+        setStatus(triageStatus, data.needs_human ? "Review needed" : "Complete", data.needs_human ? "warn" : "good");
+      }
+
+      function renderReply(data) {
+        replyContent.replaceChildren();
+        replyContent.append(makeElement("p", "reply-text", data.reply));
+        if (data.citations && data.citations.length) {
+          const citations = makeElement("div", "citations");
+          citations.append(makeElement("span", "meta-label", "Help-centre sources"));
+          for (const citation of data.citations) citations.append(makeElement("span", "tag", citation));
+          replyContent.append(citations);
+        }
+        setStatus(replyStatus, data.answerable ? "Answer found" : "Escalation suggested", data.answerable ? "good" : "warn");
+      }
+
+      async function requestJson(path, ticket) {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 65000);
+        try {
+          const response = await fetch(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(ticket),
+            signal: controller.signal,
+          });
+          if (!response.ok) throw new Error(`Request failed (${response.status})`);
+          return await response.json();
+        } finally {
+          window.clearTimeout(timeout);
+        }
+      }
+
+      bodyInput.addEventListener("input", () => {
+        bodyCount.textContent = `${bodyInput.value.length.toLocaleString()} / 20,000`;
+      });
+
+      form.addEventListener("reset", () => {
+        window.setTimeout(() => {
+          bodyCount.textContent = "0 / 20,000";
+          formStatus.textContent = "";
+          triageCard.hidden = true;
+          replyCard.hidden = true;
+          emptyState.hidden = false;
+        }, 0);
+      });
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const ticket = {
+          id: `web-${Date.now()}`,
+          subject: subjectInput.value,
+          body: bodyInput.value,
+          customer_tier: tierInput.value,
+        };
+
+        emptyState.hidden = true;
+        triageCard.hidden = false;
+        replyCard.hidden = false;
+        triageContent.replaceChildren();
+        replyContent.replaceChildren();
+        setStatus(triageStatus, "Working…", "");
+        setStatus(replyStatus, "Working…", "");
+        formStatus.textContent = "Classifying the ticket and searching the help centre…";
+        submitButton.disabled = true;
+        clearButton.disabled = true;
+
+        const [triageResult, replyResult] = await Promise.allSettled([
+          requestJson("/triage", ticket),
+          requestJson("/reply", ticket),
+        ]);
+
+        if (triageResult.status === "fulfilled") {
+          renderTriage(triageResult.value);
+        } else {
+          triageContent.append(makeElement("p", "reply-text", "Couldn’t classify this ticket. Please try again."));
+          setStatus(triageStatus, "Unavailable", "bad");
+        }
+
+        if (replyResult.status === "fulfilled") {
+          renderReply(replyResult.value);
+        } else {
+          replyContent.append(makeElement("p", "reply-text", "Couldn’t draft a reply. Please try again or ask a support agent."));
+          setStatus(replyStatus, "Unavailable", "bad");
+        }
+
+        formStatus.textContent = triageResult.status === "fulfilled" && replyResult.status === "fulfilled"
+          ? "Analysis complete. Review the draft before sending it to a customer."
+          : "Part of the analysis could not be completed. Check the API docs or try again.";
+        submitButton.disabled = false;
+        clearButton.disabled = false;
+      });
+    </script>
+  </body>
+</html>

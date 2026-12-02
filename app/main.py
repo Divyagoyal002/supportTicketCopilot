@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.responses import Response
+from starlette.responses import FileResponse, Response
 
 from app.embeddings import AzureOpenAIEmbeddingClient, EmbeddingClient, EmbeddingError
 from app.logging_config import configure_logging, request_id_context
@@ -31,6 +31,7 @@ from app.settings import Settings
 
 logger = logging.getLogger(__name__)
 KB_DIR = Path(__file__).resolve().parent.parent / "kb"
+UI_FILE = Path(__file__).resolve().parent / "templates" / "index.html"
 
 
 def make_model_client(settings: Settings) -> ModelClient:
@@ -141,15 +142,8 @@ def create_app(
     app.state.settings = app_settings
 
     @app.get("/", include_in_schema=False)
-    async def root() -> dict[str, str]:
-        return {
-            "service": "Support Ticket Copilot",
-            "status": "ok",
-            "docs": "/docs",
-            "health": "/health",
-            "triage": "POST /triage",
-            "reply": "POST /reply",
-        }
+    async def root() -> FileResponse:
+        return FileResponse(UI_FILE, media_type="text/html")
 
     @app.get("/health")
     async def health() -> dict[str, str]:
