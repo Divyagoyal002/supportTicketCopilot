@@ -1,0 +1,60 @@
+{"id":"T-001","subject":"Invoice PDF missing","body":"The invoice PDF for my completed payment is not available in Billing. Please help me download the receipt.","customer_tier":"standard"}
+{"id":"T-002","subject":"Correct an old invoice","body":"The tax details on last month's invoice are wrong. Can billing support correct the past invoice?","customer_tier":"standard"}
+{"id":"T-003","subject":"Refund eligibility","body":"I would like to request a refund for my recent payment. Please review whether it is eligible.","customer_tier":"pro"}
+{"id":"T-004","subject":"Charged twice","body":"I was charged twice for my subscription and need this billing issue resolved urgently.","customer_tier":"standard"}
+{"id":"T-005","subject":"Change saved card","body":"Where can I update the payment card for my next renewal?","customer_tier":"enterprise"}
+{"id":"T-006","subject":"Payment failed","body":"My renewal payment failed. I checked the card details but need help completing payment.","customer_tier":"pro"}
+{"id":"T-007","subject":"Upgrade plan price","body":"I want to upgrade the plan and need to understand the price shown before confirming.","customer_tier":"standard"}
+{"id":"T-008","subject":"Cancel subscription","body":"Please help me cancel subscription renewal before the next billing date.","customer_tier":"standard"}
+{"id":"T-009","subject":"Invoice and app bug","body":"The invoice page has an error and I cannot download the invoice. This is blocking my finance team.","customer_tier":"pro"}
+{"id":"T-010","subject":"VAT on invoice","body":"The VAT number on my invoice is incorrect. How do I update billing details for future invoices?","customer_tier":"enterprise"}
+{"id":"T-011","subject":"Export crashes","body":"The data export crashes with an error every time I click download. It is broken.","customer_tier":"standard"}
+{"id":"T-012","subject":"Unexpected 500","body":"I get an unexpected 500 error when opening the dashboard. Please investigate this bug.","customer_tier":"pro"}
+{"id":"T-013","subject":"Integration sync failed","body":"The integration sync is failing and showing an error after yesterday's update.","customer_tier":"standard"}
+{"id":"T-014","subject":"Application crash","body":"The application crashes on the members page and is not working in my browser.","customer_tier":"standard"}
+{"id":"T-015","subject":"Page is broken","body":"The settings page is broken and returns an error code when I save changes.","customer_tier":"enterprise"}
+{"id":"T-016","subject":"Intermittent error","body":"An intermittent error appears when I retry a report. The behavior is unexpected.","customer_tier":"standard"}
+{"id":"T-017","subject":"Report generation bug","body":"Report generation fails with an error, although the report worked last week.","customer_tier":"standard"}
+{"id":"T-018","subject":"Production down","body":"Our production service is down after a crash and customers cannot use the application.","customer_tier":"pro"}
+{"id":"T-019","subject":"Notifications not working","body":"Email notifications are not working even though my notification settings look correct.","customer_tier":"standard"}
+{"id":"T-020","subject":"Security bug report","body":"I found a security bug that may expose workspace data. This is urgent.","customer_tier":"enterprise"}
+{"id":"T-021","subject":"Export workspace data","body":"How do I export workspace data and download the finished file?","customer_tier":"pro"}
+{"id":"T-022","subject":"Connect integration","body":"How can I set up an integration from the settings page?","customer_tier":"standard"}
+{"id":"T-023","subject":"Invite a member","body":"What are the steps to invite a member to my workspace?","customer_tier":"standard"}
+{"id":"T-024","subject":"Configure notifications","body":"Where can I configure email and in-app notification settings?","customer_tier":"pro"}
+{"id":"T-025","subject":"Download invoices","body":"How do I find and download an invoice PDF?","customer_tier":"enterprise"}
+{"id":"T-026","subject":"Use recovery codes","body":"How do I save and use multi-factor authentication recovery codes?","customer_tier":"standard"}
+{"id":"T-027","subject":"Change workspace role","body":"How can I change a member's role and permissions?","customer_tier":"pro"}
+{"id":"T-028","subject":"Find plan limits","body":"Where can I see the plan limits before I upgrade?","customer_tier":"standard"}
+{"id":"T-029","subject":"Disconnect integration","body":"How do I disconnect and reconnect an integration?","customer_tier":"standard"}
+{"id":"T-030","subject":"Set retention period","body":"Where do I configure workspace data retention?","customer_tier":"enterprise"}
+{"id":"T-031","subject":"Reset password","body":"I cannot log in because I forgot my password. The password reset email has not arrived.","customer_tier":"standard"}
+{"id":"T-032","subject":"Locked out of account","body":"My account is locked and I cannot sign in. Please help me recover access.","customer_tier":"standard"}
+{"id":"T-033","subject":"Lost MFA device","body":"I lost my MFA device and cannot complete two-factor authentication to access my account.","customer_tier":"pro"}
+{"id":"T-034","subject":"Invite not accepted","body":"A workspace member cannot accept the account invitation. Where do I check member access?","customer_tier":"standard"}
+{"id":"T-035","subject":"Recovery code problem","body":"My recovery code does not work and I cannot log in with multi-factor authentication.","customer_tier":"enterprise"}
+{"id":"T-036","subject":"Change account email","body":"How can I confirm the email address used for my account sign in?","customer_tier":"pro"}
+{"id":"T-037","subject":"Remove former member","body":"Please remove a former employee from our workspace account and permissions.","customer_tier":"standard"}
+{"id":"T-038","subject":"Wrong sign-in method","body":"I cannot sign in because I may be using the wrong login method for this account.","customer_tier":"standard"}
+{"id":"T-039","subject":"MFA setup help","body":"I need help setting up MFA for my account security profile.","customer_tier":"pro"}
+{"id":"T-040","subject":"Access removed","body":"A member lost workspace access after their role changed. Please check account permissions.","customer_tier":"enterprise"}
+{"id":"T-041","subject":"Request dark mode","body":"I would like to request a dark mode feature for the dashboard.","customer_tier":"standard"}
+{"id":"T-042","subject":"Custom dashboard","body":"Please add a feature for custom dashboard layouts. This would help our team.","customer_tier":"pro"}
+{"id":"T-043","subject":"Bulk export request","body":"I wish the product had a feature to schedule recurring data exports.","customer_tier":"standard"}
+{"id":"T-044","subject":"More notification controls","body":"Please add a feature for more granular notification controls.","customer_tier":"standard"}
+{"id":"T-045","subject":"Additional plan option","body":"I would like to request a new plan option for small teams.","customer_tier":"enterprise"}
+{"id":"T-046","subject":"Feature request for roles","body":"Could you add a feature with custom workspace roles and permissions?","customer_tier":"standard"}
+{"id":"T-047","subject":"Request audit report","body":"Please add an audit report feature so administrators can review activity.","customer_tier":"standard"}
+{"id":"T-048","subject":"Suggest calendar integration","body":"I have a feature suggestion: please add a calendar integration.","customer_tier":"pro"}
+{"id":"T-049","subject":"Feature for invoice labels","body":"It would be helpful if you could add a feature to label invoices by department.","customer_tier":"standard"}
+{"id":"T-050","subject":"Request retention options","body":"Please add more flexible data retention options to the product.","customer_tier":"enterprise"}
+{"id":"T-051","subject":"Security question","body":"I have a general question about how to report a security concern to support.","customer_tier":"pro"}
+{"id":"T-052","subject":"Where to contact support","body":"I have a general question about the best way to contact the support team.","customer_tier":"standard"}
+{"id":"T-053","subject":"Data retention policy question","body":"Can you explain where I can read the workspace data retention policy?","customer_tier":"standard"}
+{"id":"T-054","subject":"Service status question","body":"Is there a place to check current service status before I retry?","customer_tier":"pro"}
+{"id":"T-055","subject":"Question about review process","body":"I have a general question about how product ideas are reviewed.","customer_tier":"enterprise"}
+{"id":"T-056","subject":"Safe diagnostic sharing","body":"What information is safe to include when I contact support about an issue?","customer_tier":"standard"}
+{"id":"T-057","subject":"Urgent account concern","body":"I suspect an account security issue and need a human to review it urgently.","customer_tier":"pro"}
+{"id":"T-058","subject":"General workspace question","body":"I have a question about the service but I am not sure which team can answer.","customer_tier":"standard"}
+{"id":"T-059","subject":"Spanish invoice help","body":"Hola, necesito ayuda para encontrar mi factura y descargar el recibo.","customer_tier":"standard"}
+{"id":"T-060","subject":"Unknown request","body":"Please contact me about an issue that I cannot describe clearly yet.","customer_tier":"enterprise"}
