@@ -38,6 +38,12 @@ class Settings(BaseSettings):
             "EMBEDDING_DEPLOYMENT", "AZURE_EMBEDDING_DEPLOYMENT", "embedding_deployment"
         ),
     )
+    azure_judge_deployment: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "AZURE_JUDGE_DEPLOYMENT", "azure_judge_deployment"
+        ),
+    )
     retrieval_backend: Literal["auto", "lexical", "azure_vector", "hybrid_rrf"] = "auto"
     embedding_batch_size: int = Field(default=64, ge=1, le=256)
     model_timeout_seconds: float = Field(default=15.0, gt=0, le=120)

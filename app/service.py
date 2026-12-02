@@ -298,14 +298,16 @@ class SupportService:
         )
         return response
 
-    async def reply(self, ticket: TicketRequest) -> ReplyResponse:
+    async def reply(
+        self, ticket: TicketRequest, triage_result: TriageDraft | None = None
+    ) -> ReplyResponse:
         started = time.perf_counter()
         prepared = PreparedTicket.from_ticket(ticket)
         original_query = f"{prepared.subject}\n{prepared.body}".strip()
         if not original_query:
             self._log_request("reply_escalated", started, False, 0, 0)
             return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
-        triage = await self._triage_internal(ticket)
+        triage = triage_result or await self._triage_internal(ticket)
         english_queries = triage.search_queries_en
         if not english_queries:
             return await self._escalation_response(prepared, started)

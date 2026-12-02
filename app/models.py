@@ -13,7 +13,7 @@ import httpx
 from app.retries import retry_delay
 from app.settings import Settings
 
-Task = Literal["triage", "reply", "escalation"]
+Task = Literal["triage", "reply", "escalation", "judge"]
 logger = logging.getLogger(__name__)
 
 
@@ -113,6 +113,12 @@ class OpenAICompatibleClient:
                 "Every factual sentence "
                 "must be a claim with article IDs. Do not add uncited prose. Return fields "
                 "answerable, claims, and follow_up_question."
+            )
+        elif task == "judge":
+            system += (
+                " Judge whether the single claim is supported by the supplied cited article text. "
+                "Use no outside knowledge. Return only JSON with supported (boolean) and a short "
+                "reason. Set supported=false if the evidence is insufficient or ambiguous."
             )
         else:
             system += (
