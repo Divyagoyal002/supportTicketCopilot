@@ -14,9 +14,17 @@ from fastapi import FastAPI, Request
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
+from app.embeddings import AzureOpenAIEmbeddingClient, EmbeddingClient, EmbeddingError
 from app.logging_config import configure_logging, request_id_context
 from app.models import AzureOpenAIClient, LocalModelClient, ModelClient, OpenAICompatibleClient
-from app.retrieval import HybridRetriever, load_markdown_chunks
+from app.retrieval import (
+    Chunk,
+    HybridRetriever,
+    ReciprocalRankFusionRetriever,
+    Retriever,
+    VectorRetriever,
+    load_markdown_chunks,
+)
 from app.schemas import ReplyResponse, TicketRequest, TriageResponse
 from app.service import SupportService
 from app.settings import Settings
@@ -31,6 +39,28 @@ def make_model_client(settings: Settings) -> ModelClient:
     if settings.model_backend in ("openai_compatible", "openrouter"):
         return OpenAICompatibleClient(settings)
     return LocalModelClient()
+
+
+def make_retriever(
+    settings: Settings,
+    chunks: list[Chunk],
+    embedding_client: EmbeddingClient | None = None,
+) -> Retriever:
+    lexical = HybridRetriever(chunks)
+    backend = settings.retrieval_backend
+    if backend == "auto":
+        use_azure_embeddings = (
+            settings.model_backend == "azure_openai" and settings.azure_embeddings_available
+        )
+        backend = "hybrid_rrf" if use_azure_embeddings else "lexical"
+    if backend == "lexical":
+        return lexical
+
+    client = embedding_client or AzureOpenAIEmbeddingClient(settings)
+    vector = VectorRetriever(chunks, client)
+    if backend == "hybrid_rrf":
+        return ReciprocalRankFusionRetriever(lexical, vector)
+    return vector
 
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
@@ -67,13 +97,35 @@ def create_app(
     configure_logging()
     app_settings = settings or Settings()
     chunks = load_markdown_chunks(kb_dir)
-    retriever = HybridRetriever(chunks)
+    retriever = make_retriever(app_settings, chunks)
     client = model_client or make_model_client(app_settings)
     service = SupportService(client, retriever, app_settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        logger.info("service_started", extra={"event": "service_started"})
+        logger.info(
+            "service_started",
+            extra={
+                "event": "service_started",
+                "retrieval_backend": type(retriever).__name__,
+            },
+        )
+        try:
+            await retriever.initialize()
+            index_tokens = getattr(retriever, "index_embedding_tokens", 0)
+            if index_tokens:
+                logger.info(
+                    "embedding_index_ready",
+                    extra={
+                        "event": "embedding_index_ready",
+                        "embedding_tokens": index_tokens,
+                    },
+                )
+        except EmbeddingError:
+            logger.warning(
+                "embedding_index_unavailable",
+                extra={"event": "embedding_index_unavailable"},
+            )
         yield
         logger.info("service_stopped", extra={"event": "service_stopped"})
 

@@ -4,12 +4,17 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
 
     model_backend: Literal["local", "openai_compatible", "openrouter", "azure_openai"] = "local"
     model_base_url: str = "https://openrouter.ai/api/v1"
@@ -18,6 +23,16 @@ class Settings(BaseSettings):
     model_api_key: SecretStr | None = None
     azure_openai_endpoint: str = ""
     azure_openai_api_key: SecretStr | None = None
+    azure_embedding_endpoint: str = ""
+    azure_embedding_api_key: SecretStr | None = None
+    embedding_deployment: str = Field(
+        default="text-embedding-3-small",
+        validation_alias=AliasChoices(
+            "EMBEDDING_DEPLOYMENT", "AZURE_EMBEDDING_DEPLOYMENT", "embedding_deployment"
+        ),
+    )
+    retrieval_backend: Literal["auto", "lexical", "azure_vector", "hybrid_rrf"] = "auto"
+    embedding_batch_size: int = Field(default=64, ge=1, le=256)
     model_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
     model_max_concurrency: int = Field(default=8, ge=1, le=100)
     retrieval_top_k: int = Field(default=4, ge=1, le=20)
@@ -26,6 +41,7 @@ class Settings(BaseSettings):
     cache_max_entries: int = Field(default=512, ge=1, le=10_000)
     cost_per_million_input_tokens_usd: float = Field(default=0.0, ge=0)
     cost_per_million_output_tokens_usd: float = Field(default=0.0, ge=0)
+    cost_per_million_embedding_tokens_usd: float = Field(default=0.0, ge=0)
 
     @model_validator(mode="after")
     def require_key_for_remote_backend(self) -> Settings:
@@ -46,6 +62,20 @@ class Settings(BaseSettings):
             "your-deployment-name",
         ):
             raise ValueError("MODEL_NAME must be your Azure model deployment name")
+        embedding_secret = self.embedding_api_key
+        has_embedding_key = bool(
+            embedding_secret and embedding_secret.get_secret_value().strip()
+        )
+        if self.retrieval_backend in ("azure_vector", "hybrid_rrf") and not (
+            self.embedding_endpoint and has_embedding_key
+        ):
+            raise ValueError(
+                "Azure vector retrieval requires an embedding endpoint and API key"
+            )
+        if self.retrieval_backend in ("azure_vector", "hybrid_rrf") and not (
+            self.embedding_deployment.strip()
+        ):
+            raise ValueError("EMBEDDING_DEPLOYMENT must be your Azure embedding deployment name")
         if self.model_backend == "openrouter":
             model_ids = [self.model_name, *self.fallback_model_ids]
             has_paid_fallback = any(
@@ -55,6 +85,22 @@ class Settings(BaseSettings):
             if has_paid_fallback:
                 raise ValueError("OpenRouter model IDs must be openrouter/free or end in :free")
         return self
+
+    @property
+    def embedding_endpoint(self) -> str:
+        return self.azure_embedding_endpoint.strip() or self.azure_openai_endpoint.strip()
+
+    @property
+    def embedding_api_key(self) -> SecretStr | None:
+        separate_secret = self.azure_embedding_api_key
+        if separate_secret and separate_secret.get_secret_value().strip():
+            return separate_secret
+        return self.azure_openai_api_key
+
+    @property
+    def azure_embeddings_available(self) -> bool:
+        secret = self.embedding_api_key
+        return bool(self.embedding_endpoint and secret and secret.get_secret_value().strip())
 
     @property
     def fallback_model_ids(self) -> tuple[str, ...]:

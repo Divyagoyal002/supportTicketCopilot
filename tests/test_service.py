@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from app.embeddings import EmbeddingError
 from app.models import LocalModelClient, ModelClient, ModelError, ModelResult, Task
 from app.retrieval import HybridRetriever, load_markdown_chunks
 from app.schemas import TicketRequest
@@ -91,6 +92,26 @@ async def test_low_confidence_retrieval_escalates() -> None:
     result = await make_service().reply(
         TicketRequest(subject="Purple elephants", body="Quantum astronomy banana orchestra")
     )
+
+    assert result.answerable is False
+    assert result.needs_human is True
+    assert result.reply == ESCALATION_TEXT
+
+
+@pytest.mark.asyncio
+async def test_embedding_provider_failure_escalates_without_model_guessing() -> None:
+    class FailingRetriever:
+        async def initialize(self) -> None:
+            return None
+
+        async def search(self, query: str, top_k: int = 4):
+            del query, top_k
+            raise EmbeddingError("provider unavailable")
+
+    settings = Settings(model_backend="local")
+    service = SupportService(LocalModelClient(), FailingRetriever(), settings)
+
+    result = await service.reply(TicketRequest(subject="Invoice download", body="Help"))
 
     assert result.answerable is False
     assert result.needs_human is True

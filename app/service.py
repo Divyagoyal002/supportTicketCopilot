@@ -11,9 +11,10 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
+from app.embeddings import EmbeddingError
 from app.models import ModelClient, ModelError, ModelResult, Task
 from app.redaction import RedactedText, redact_pii
-from app.retrieval import HybridRetriever
+from app.retrieval import Retriever
 from app.schemas import Category, ReplyDraft, ReplyResponse, TicketRequest, TriageResponse, Urgency
 from app.settings import Settings
 
@@ -102,7 +103,7 @@ class SupportService:
     def __init__(
         self,
         model: ModelClient,
-        retriever: HybridRetriever,
+        retriever: Retriever,
         settings: Settings,
     ) -> None:
         self._model = model
@@ -112,6 +113,7 @@ class SupportService:
         self._cache = RequestCache(settings.cache_ttl_seconds, settings.cache_max_entries)
         self.total_input_tokens = 0
         self.total_output_tokens = 0
+        self.total_embedding_tokens = 0
 
     async def _call_model(
         self, task: Task, payload: dict[str, object], error: str | None = None
@@ -129,10 +131,12 @@ class SupportService:
         cache_hit: bool,
         input_tokens: int,
         output_tokens: int,
+        embedding_tokens: int = 0,
     ) -> None:
         cost = (
             input_tokens * self._settings.cost_per_million_input_tokens_usd
             + output_tokens * self._settings.cost_per_million_output_tokens_usd
+            + embedding_tokens * self._settings.cost_per_million_embedding_tokens_usd
         ) / 1_000_000
         logger.info(
             event,
@@ -142,6 +146,7 @@ class SupportService:
                 "latency_ms": round((time.perf_counter() - started) * 1000, 2),
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
+                "embedding_tokens": embedding_tokens,
                 "cost_usd": round(cost, 8),
             },
         )
@@ -206,9 +211,22 @@ class SupportService:
         started = time.perf_counter()
         prepared = PreparedTicket.from_ticket(ticket)
         query = f"{prepared.subject}\n{prepared.body}".strip()
-        matches, confidence = self._retriever.search(query, self._settings.retrieval_top_k)
-        if not query or confidence < self._settings.retrieval_confidence_threshold:
+        if not query:
             self._log_request("reply_escalated", started, False, 0, 0)
+            return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
+        try:
+            retrieval = await self._retriever.search(query, self._settings.retrieval_top_k)
+        except EmbeddingError:
+            logger.warning("reply_retrieval_fallback", extra={"event": "retrieval_fallback"})
+            self._log_request("reply_escalated", started, False, 0, 0)
+            return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
+        self.total_embedding_tokens += retrieval.embedding_tokens
+        matches = retrieval.results
+        confidence = retrieval.confidence
+        if not query or confidence < self._settings.retrieval_confidence_threshold:
+            self._log_request(
+                "reply_escalated", started, False, 0, 0, retrieval.embedding_tokens
+            )
             return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
 
         chunks = [
@@ -232,7 +250,9 @@ class SupportService:
             draft = ReplyDraft.model_validate_json(cached)
             response = self._render_draft(draft, {chunk["article_id"] for chunk in chunks})
             response.reply = prepared.restore(response.reply)
-            self._log_request("reply_complete", started, True, 0, 0)
+            self._log_request(
+                "reply_complete", started, True, 0, 0, retrieval.embedding_tokens
+            )
             return response
 
         input_tokens = output_tokens = 0
@@ -250,7 +270,14 @@ class SupportService:
 
         await self._cache.set("reply", payload, draft.model_dump_json())
         response.reply = prepared.restore(response.reply)
-        self._log_request("reply_complete", started, False, input_tokens, output_tokens)
+        self._log_request(
+            "reply_complete",
+            started,
+            False,
+            input_tokens,
+            output_tokens,
+            retrieval.embedding_tokens,
+        )
         return response
 
     @staticmethod

@@ -26,7 +26,9 @@ class JsonFormatter(logging.Formatter):
             "latency_ms",
             "input_tokens",
             "output_tokens",
+            "embedding_tokens",
             "cost_usd",
+            "retrieval_backend",
         ):
             if hasattr(record, key):
                 event[key] = getattr(record, key)

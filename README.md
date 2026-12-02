@@ -47,6 +47,10 @@ The default `MODEL_BACKEND=local` uses deterministic rules and does not call an 
   differ from the model family name.
 - `AZURE_OPENAI_API_KEY`: an API key for that same resource. Do not commit it or paste it into
   tickets/logs. `MODEL_API_KEY` is reserved for OpenRouter and other compatible providers.
+- `EMBEDDING_DEPLOYMENT`: the Azure embedding deployment name, defaulting to
+  `text-embedding-3-small`. The Azure chat endpoint/key can also be reused for embeddings. Set
+  `AZURE_EMBEDDING_ENDPOINT` and `AZURE_EMBEDDING_API_KEY` only when embeddings use a separate
+  resource.
 
 The adapter sends chat-completions requests to the Azure v1 route
 `{endpoint}/openai/v1/chat/completions`, with the deployment name as `model` and the key in the
@@ -73,14 +77,16 @@ Every model call is made through the `ModelClient` interface. Invalid triage out
 - `app/schemas.py` defines the request and response contracts. Enums reject invalid categories and urgencies; a response includes a primary and optional secondary category.
 - `app/redaction.py` masks email addresses, phone-like strings, and card-like number sequences before text reaches a model. Detection is pattern-based rather than a payment-card validation check. Placeholders are request-local and restored into reply text only. Ticket text, mappings, and API keys are not logged.
 - `app/retrieval.py` reads Markdown at startup, keeps heading context, and splits each section into chunks of at most 500 whitespace-delimited words with a 60-word overlap. This is a tokenizer-free approximation (roughly 600 tokens for an average English chunk), chosen to keep setup and indexing deterministic for this small corpus.
-- Retrieval combines BM25 ranking with sparse TF-IDF cosine similarity. Both are lexical methods; the combination helps exact terms and repeated terms but does not understand arbitrary paraphrases. The confidence threshold defaults to `0.12`; below it, `/reply` escalates instead of asking a model to guess. Tune this threshold against reviewed examples before production use.
+- `app/embeddings.py` provides an embedding interface and Azure adapter. For an Azure OpenAI resource, it batches chunk text through `{endpoint}/openai/v1/embeddings`, then keeps the vectors in memory and ranks ticket queries by cosine similarity. The deployment name is sent as `model`, as described in Microsoft's [Azure embeddings reference](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/embeddings). The older `*.services.ai.azure.com/models/embeddings` route is supported for existing Foundry endpoints, but Microsoft marks that route deprecated; use the Azure OpenAI v1 endpoint for new deployments ([migration guidance](https://learn.microsoft.com/en-us/rest/api/microsoftfoundry/model-inference/get-embeddings/get-embeddings?view=rest-microsoftfoundry-model-inference-2024-05-01-preview)).
+- `RETRIEVAL_BACKEND=auto` uses RRF over BM25 + TF-IDF and Azure vectors when Azure embedding credentials are configured; otherwise it uses the offline keyword retriever. Set `RETRIEVAL_BACKEND=lexical` or `azure_vector` to compare either alone, or `hybrid_rrf` to select the fusion explicitly. RRF combines the two ranked lists without comparing their differently scaled raw scores. On the current synthetic 90-ticket comparison, RRF ranked a relevant article first most often, but the data is too small and synthetic for a production claim. The confidence threshold defaults to `0.12`; tune it separately against reviewed examples before production use.
+- Run `make eval-retrieval` to compare BM25 + TF-IDF, Azure vector cosine, and RRF on both the original 60 tickets and the same 30 challenging paraphrases. The report includes hit-rate@1, hit-rate@k, MRR, and challenging-set misses. This command makes embedding requests only (no chat completion calls), writes `retrieval_comparison.md`, and estimates embedding cost when `COST_PER_MILLION_EMBEDDING_TOKENS_USD` is configured. The comparison uses synthetic data and should guide the next experiment, not be treated as production evidence.
 - Reply generation receives the top four chunks by default. Model output separates factual claims and article IDs; the service rejects citations outside the retrieved set, deduplicates citations, and renders each claim with its article ID.
 - `app/evaluation.py` reports classification and urgency metrics, retrieval hit-rate@k, a citation/support sanity check, latency, and estimated token cost. The groundedness check requires existing article IDs and lexical overlap between each reply line and its cited article. It does not establish entailment.
 - JSON logs carry a request ID, latency, cache status, token counts, and estimated cost. A supplied request ID is accepted only when it has UUID form; otherwise the service generates one.
 
 ## Data
 
-No challenge zip was present in the workspace, so this repository includes 15 small synthetic Markdown articles in `kb/`, 60 synthetic tickets and gold labels in `data/tickets.jsonl` and `data/labels.jsonl`, and three adversarial tickets in `data/adversarial_tickets.jsonl`. The synthetic labels make the harness runnable, but they are not evidence of performance on real customer traffic.
+No challenge zip was present in the workspace, so this repository includes 15 small synthetic Markdown articles in `kb/`, 60 synthetic tickets and gold labels in `data/tickets.jsonl` and `data/labels.jsonl`, 30 separately labeled retrieval paraphrases in `data/retrieval_challenges.jsonl`, and three adversarial tickets in `data/adversarial_tickets.jsonl`. The challenge paraphrases test wording mismatch against the same articles; all synthetic labels are development data, not evidence of performance on real customer traffic.
 
 The offline adversarial tests demonstrate these outcomes:
 
@@ -99,10 +105,11 @@ make eval
 ```
 
 Without provider settings, the run measures the offline baseline and reports zero provider token
-cost. With Azure configured, evaluation makes two model requests per labeled ticket (120 calls
-total), so it consumes deployment quota and Azure credits. See [eval_results.md](./eval_results.md)
-for the committed offline run. To force it offline even when `.env` configures Azure, run
-`MODEL_BACKEND=local make eval`.
+cost. With Azure chat configured, evaluation makes two chat requests per labeled ticket (120 calls
+total), in addition to any embedding calls. This consumes deployment quota and Azure credits. Use
+`make eval-retrieval` first to compare retrieval without those chat calls. See
+[eval_results.md](./eval_results.md) for the committed offline run. To force it offline even when
+`.env` configures Azure, run `MODEL_BACKEND=local RETRIEVAL_BACKEND=lexical make eval`.
 
 ## Tests and static checks
 
@@ -115,7 +122,7 @@ make check
 ## Known limitations
 
 - The local model is a simple deterministic baseline, not a production language model; its language detection and classification rules are intentionally limited.
-- The current retrieval index is lexical. Multilingual dense embeddings may improve paraphrase recall, but should be tested against the same labeled data before adoption.
+- The vector index is held in memory and rebuilt on process start. It uses Azure embeddings when configured; local/offline mode stays lexical and does not claim semantic search. The 60-ticket synthetic set is too small to establish production retrieval quality.
 - The groundedness metric is a weak automated check and can reward unsupported claims that happen to share words with an article.
 - Caches and the retrieval index are in memory. Restarting the process clears the cache; horizontal deployments do not share cache entries.
 - PII detection is pattern-based and cannot identify every sensitive value. Redaction does not replace access controls or retention policies.

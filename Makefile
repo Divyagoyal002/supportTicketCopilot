@@ -1,4 +1,4 @@
-.PHONY: install run eval test lint typecheck check
+.PHONY: install run eval eval-retrieval test lint typecheck check
 
 install:
 	python -m pip install -e '.[dev]'
@@ -8,6 +8,9 @@ run:
 
 eval:
 	python -m app.eval
+
+eval-retrieval:
+	python -m app.eval_retrieval
 
 test:
 	python -m pytest

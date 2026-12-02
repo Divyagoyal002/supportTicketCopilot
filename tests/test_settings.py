@@ -66,3 +66,24 @@ def test_local_backend_does_not_require_api_key() -> None:
     settings = Settings(_env_file=None, model_backend="local")
 
     assert settings.model_api_key is None
+
+
+def test_azure_vector_backend_requires_embedding_credentials() -> None:
+    with pytest.raises(ValidationError, match="requires an embedding endpoint and API key"):
+        Settings(_env_file=None, model_backend="local", retrieval_backend="azure_vector")
+
+
+def test_azure_embedding_settings_can_reuse_chat_resource_credentials() -> None:
+    settings = Settings(
+        _env_file=None,
+        model_backend="azure_openai",
+        model_name="gpt-4.1-mini",
+        retrieval_backend="azure_vector",
+        azure_openai_endpoint="https://example.openai.azure.com",
+        azure_openai_api_key="test-key",
+        embedding_deployment="text-embedding-3-small",
+    )
+
+    assert settings.embedding_endpoint == "https://example.openai.azure.com"
+    assert settings.embedding_api_key is not None
+    assert settings.embedding_api_key.get_secret_value() == "test-key"
