@@ -34,6 +34,8 @@ class TicketRequest(BaseModel):
 
 
 class TriageResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     category: Category
     secondary_categories: list[Category] = Field(default_factory=list)
     urgency: Urgency
@@ -54,11 +56,15 @@ class TriageResponse(BaseModel):
 
 
 class Claim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     text: str = Field(min_length=1, max_length=600)
     article_ids: list[str] = Field(min_length=1)
 
 
 class ReplyDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     answerable: bool
     claims: list[Claim] = Field(default_factory=list)
     follow_up_question: str = Field(default="", max_length=300)
@@ -67,6 +73,8 @@ class ReplyDraft(BaseModel):
     def require_cited_claims_when_answerable(self) -> ReplyDraft:
         if self.answerable and not self.claims:
             raise ValueError("An answerable draft must contain at least one cited claim")
+        if self.follow_up_question and not self.follow_up_question.rstrip().endswith(("?", "؟")):
+            raise ValueError("A follow-up must be a question")
         return self
 
 

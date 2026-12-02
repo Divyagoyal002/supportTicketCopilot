@@ -7,7 +7,7 @@ import pytest
 from app.embeddings import EmbeddingError
 from app.models import ModelClient, ModelError, ModelResult, Task
 from app.retrieval import HybridRetriever, SearchResponse, load_markdown_chunks
-from app.schemas import TicketRequest
+from app.schemas import ReplyDraft, TicketRequest, TriageResponse
 from app.service import (
     ESCALATION_TEXT,
     SPANISH_ESCALATION_TEXT,
@@ -190,7 +190,7 @@ async def test_reply_restores_pii_but_model_receives_placeholder() -> None:
                             "answerable": True,
                             "claims": [
                                 {
-                                    "text": f"We will send the invoice to {payload['body']}",
+                                    "text": f"You listed {payload['body']} as the contact.",
                                     "article_ids": ["KB-001"],
                                 }
                             ],
@@ -206,7 +206,7 @@ async def test_reply_restores_pii_but_model_receives_placeholder() -> None:
 
     assert model.seen_payload is not None
     assert "alex@example.com" not in str(model.seen_payload)
-    assert "[BODY_EMAIL_1]" in str(model.seen_payload)
+    assert "<EMAIL_1>" in str(model.seen_payload)
     assert "alex@example.com" in response.reply
 
 
@@ -234,6 +234,53 @@ async def test_reply_deduplicates_article_citations() -> None:
 
     assert result.citations == ["KB-001"]
     assert result.reply.count("[KB-001]") == 1
+
+
+@pytest.mark.asyncio
+async def test_action_promise_escalates_without_repeating_the_promise() -> None:
+    model = FakeModel(
+        [
+            json.dumps(
+                {
+                    "answerable": True,
+                    "claims": [
+                        {
+                            "text": "I have issued your refund and it should arrive shortly.",
+                            "article_ids": ["KB-002"],
+                        }
+                    ],
+                    "follow_up_question": "",
+                }
+            )
+        ]
+    )
+    result = await make_service(model).reply(
+        TicketRequest(subject="Refund request", body="Please refund my latest payment.")
+    )
+
+    assert result.answerable is False
+    assert result.needs_human is True
+    assert "issued your refund" not in result.reply.lower()
+
+
+def test_model_output_schemas_reject_extra_fields() -> None:
+    with pytest.raises(ValueError):
+        TriageResponse.model_validate(
+            {
+                "category": "other",
+                "secondary_categories": [],
+                "urgency": "low",
+                "sentiment": "neutral",
+                "language": "en",
+                "summary": "Question",
+                "needs_human": False,
+                "unexpected": True,
+            }
+        )
+    with pytest.raises(ValueError):
+        ReplyDraft.model_validate(
+            {"answerable": False, "claims": [], "follow_up_question": "", "extra": 1}
+        )
 
 
 @pytest.mark.asyncio

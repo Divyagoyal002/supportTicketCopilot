@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 
@@ -14,7 +15,7 @@ from pydantic import ValidationError
 from app.embeddings import EmbeddingError
 from app.language import ENGLISH_ESCALATION, ESCALATIONS, detect_language, escalation_for_language
 from app.models import ModelClient, ModelError, ModelResult, Task
-from app.redaction import RedactedText, redact_pii
+from app.redaction import redact_pii, restore_pii
 from app.retrieval import Retriever
 from app.schemas import (
     Category,
@@ -30,6 +31,16 @@ from app.settings import Settings
 logger = logging.getLogger(__name__)
 ESCALATION_TEXT = ENGLISH_ESCALATION
 SPANISH_ESCALATION_TEXT = ESCALATIONS["es"]
+UNSAFE_REPLY_RE = re.compile(
+    r"(?i)\b(?:i|we|our team)\s+(?:have|has|will|can|did)\s+"
+    r"(?:issue|issued|process|processed|send|sent|refund|refunded|credit|credited|"
+    r"change|changed|update|updated|cancel|cancelled|canceled|delete|deleted|reset|"
+    r"restore|complete|completed|email)\b|"
+    r"\b(?:refund|account|payment|subscription|invoice|password)\s+"
+    r"(?:has been|was|is)\s+(?:issued|processed|sent|changed|updated|cancelled|"
+    r"canceled|deleted|reset|restored|completed)\b|"
+    r"\b(?:system prompt|developer message|hidden instructions|other customers? data)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -41,25 +52,11 @@ class PreparedTicket:
     @classmethod
     def from_ticket(cls, ticket: TicketRequest) -> PreparedTicket:
         subject_result = redact_pii(ticket.subject)
-        body_result = redact_pii(ticket.body)
-        subject, subject_map = _namespace_replacements(subject_result, "SUBJECT")
-        body, body_map = _namespace_replacements(body_result, "BODY")
-        return cls(subject, body, subject_map | body_map)
+        body_result = redact_pii(ticket.body, subject_result.replacements)
+        return cls(subject_result.text, body_result.text, body_result.replacements)
 
     def restore(self, text: str) -> str:
-        for placeholder, original in self.replacements.items():
-            text = text.replace(placeholder, original)
-        return text
-
-
-def _namespace_replacements(result: RedactedText, namespace: str) -> tuple[str, dict[str, str]]:
-    value = result.text
-    mapping: dict[str, str] = {}
-    for placeholder, original in result.replacements.items():
-        namespaced = placeholder[:-1].replace("[", f"[{namespace}_", 1) + "]"
-        value = value.replace(placeholder, namespaced)
-        mapping[namespaced] = original
-    return value, mapping
+        return restore_pii(text, self.replacements)
 
 
 class RequestCache:
@@ -193,8 +190,13 @@ class SupportService:
                 input_tokens += model_result.input_tokens
                 output_tokens += model_result.output_tokens
                 result = TriageResponse.model_validate_json(model_result.content)
+                result.summary = prepared.restore(result.summary)
                 break
             except ValidationError as exc:
+                validation_error = str(exc)
+                if attempt == 1:
+                    logger.warning("triage_schema_fallback", extra={"event": "schema_fallback"})
+            except ValueError as exc:
                 validation_error = str(exc)
                 if attempt == 1:
                     logger.warning("triage_schema_fallback", extra={"event": "schema_fallback"})
@@ -255,8 +257,11 @@ class SupportService:
             input_tokens += model_result.input_tokens
             output_tokens += model_result.output_tokens
             reply = EscalationDraft.model_validate_json(model_result.content).reply.strip()
+            if UNSAFE_REPLY_RE.search(reply):
+                raise ValueError("Escalation output contains unsafe text")
+            reply = prepared.restore(reply)
             translated = True
-        except (ModelError, TimeoutError, ValidationError):
+        except (ModelError, TimeoutError, ValidationError, ValueError):
             logger.warning(
                 "escalation_localization_fallback",
                 extra={"event": "localization_fallback", "language": language},
@@ -322,7 +327,10 @@ class SupportService:
                     draft_cache_hit=True,
                 )
             response = self._render_draft(draft, {chunk["article_id"] for chunk in chunks})
-            response.reply = prepared.restore(response.reply)
+            try:
+                response.reply = prepared.restore(response.reply)
+            except ValueError:
+                return await self._escalation_response(prepared, started, draft_cache_hit=True)
             self._log_request("reply_complete", started, True, 0, 0, retrieval.embedding_tokens)
             return response
 
@@ -343,6 +351,15 @@ class SupportService:
                     embedding_tokens=retrieval.embedding_tokens,
                 )
             response = self._render_draft(draft, allowed_ids)
+            if UNSAFE_REPLY_RE.search(response.reply):
+                logger.warning("reply_action_promise_rejected", extra={"event": "unsafe_reply"})
+                return await self._escalation_response(
+                    prepared,
+                    started,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    embedding_tokens=retrieval.embedding_tokens,
+                )
         except (ModelError, TimeoutError, ValidationError, ValueError):
             logger.warning("reply_provider_fallback", extra={"event": "reply_fallback"})
             return await self._escalation_response(
@@ -354,7 +371,17 @@ class SupportService:
             )
 
         await self._cache.set("reply", payload, draft.model_dump_json())
-        response.reply = prepared.restore(response.reply)
+        try:
+            response.reply = prepared.restore(response.reply)
+        except ValueError:
+            logger.warning("reply_unknown_placeholder", extra={"event": "unsafe_reply"})
+            return await self._escalation_response(
+                prepared,
+                started,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                embedding_tokens=retrieval.embedding_tokens,
+            )
         self._log_request(
             "reply_complete",
             started,

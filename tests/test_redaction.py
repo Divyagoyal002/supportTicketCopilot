@@ -1,3 +1,5 @@
+import pytest
+
 from app.redaction import redact_pii
 from app.schemas import TicketRequest
 from app.service import PreparedTicket
@@ -10,10 +12,14 @@ def test_redaction_masks_email_phone_and_card_and_can_restore() -> None:
     assert "alex@example.com" not in result.text
     assert "555-0199" not in result.text
     assert "4111" not in result.text
-    assert result.restore(result.text) == original
+    restored = result.restore(result.text)
+    assert "alex@example.com" in restored
+    assert "+1 (415) 555-0199" in restored
+    assert "4111 1111 1111 1111" not in restored
+    assert "1111" in restored
 
 
-def test_ticket_fields_use_distinct_placeholders() -> None:
+def test_ticket_fields_reuse_stable_request_placeholders() -> None:
     ticket = TicketRequest(
         id="T-1",
         subject="Invoice to alex@example.com",
@@ -22,6 +28,14 @@ def test_ticket_fields_use_distinct_placeholders() -> None:
     prepared = PreparedTicket.from_ticket(ticket)
 
     assert "alex@example.com" not in prepared.subject + prepared.body
-    assert "[SUBJECT_EMAIL_1]" in prepared.subject
-    assert "[BODY_EMAIL_1]" in prepared.body
+    assert "<EMAIL_1>" in prepared.subject
+    assert "<EMAIL_1>" in prepared.body
+    assert prepared.subject.count("<EMAIL_1>") == prepared.body.count("<EMAIL_1>") == 1
     assert prepared.restore(prepared.body) == ticket.body
+
+
+def test_restore_rejects_placeholders_not_created_for_this_request() -> None:
+    prepared = PreparedTicket.from_ticket(TicketRequest(subject="No PII here"))
+
+    with pytest.raises(ValueError, match="unknown PII placeholder"):
+        prepared.restore("Email <EMAIL_7>")
