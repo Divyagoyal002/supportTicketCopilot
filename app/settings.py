@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     retrieval_backend: Literal["auto", "lexical", "azure_vector", "hybrid_rrf"] = "auto"
     embedding_batch_size: int = Field(default=64, ge=1, le=256)
     model_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    request_deadline_seconds: float = Field(default=45.0, gt=0, le=300)
     model_max_concurrency: int = Field(default=8, ge=1, le=100)
     retrieval_top_k: int = Field(default=4, ge=1, le=20)
     retrieval_confidence_threshold: float = Field(default=0.12, ge=0, le=1)

@@ -61,6 +61,37 @@ async def test_azure_embedding_adapter_posts_batch_to_v1_and_restores_order() ->
     assert result.input_tokens == 9
 
 
+async def test_embedding_adapter_retries_429_within_deadline() -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        del request
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(
+            200,
+            json={"data": [{"index": 0, "embedding": [1.0, 0.0]}], "usage": {}},
+        )
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="openai_compatible",
+        model_api_key="test-key",
+        azure_embedding_endpoint="https://example.openai.azure.com",
+        azure_embedding_api_key="embedding-test-key",
+        embedding_deployment="embedding-small",
+        request_deadline_seconds=2,
+    )
+    result = await AzureOpenAIEmbeddingClient(
+        settings, transport=httpx.MockTransport(handler)
+    ).embed(["invoice help"])
+
+    assert result.vectors == [[1.0, 0.0]]
+    assert calls == 2
+
+
 class FakeEmbeddingClient:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []

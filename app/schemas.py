@@ -30,7 +30,7 @@ class TicketRequest(BaseModel):
 
     id: str = "unknown"
     subject: str = Field(default="", max_length=500)
-    body: str = Field(default="", max_length=20_000)
+    body: str = Field(default="", max_length=100_000)
     customer_tier: str = Field(default="standard", max_length=80)
 
 
@@ -100,14 +100,12 @@ class ReplyDraft(BaseModel):
 
     answerable: bool
     claims: list[Claim] = Field(default_factory=list)
-    follow_up_question: str = Field(default="", max_length=300)
+    follow_up_question: str = Field(default="", max_length=0)
 
     @model_validator(mode="after")
     def require_cited_claims_when_answerable(self) -> ReplyDraft:
         if self.answerable and not self.claims:
             raise ValueError("An answerable draft must contain at least one cited claim")
-        if self.follow_up_question and not self.follow_up_question.rstrip().endswith(("?", "؟")):
-            raise ValueError("A follow-up must be a question")
         return self
 
 

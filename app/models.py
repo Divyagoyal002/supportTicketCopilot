@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -9,6 +10,7 @@ from typing import Literal, Protocol
 
 import httpx
 
+from app.retries import retry_delay
 from app.settings import Settings
 
 Task = Literal["triage", "reply", "escalation"]
@@ -24,6 +26,10 @@ class ModelResult:
 
 class ModelError(RuntimeError):
     """A provider failure safe for the service layer to handle."""
+
+
+class ModelContentFilterError(ModelError):
+    """Azure rejected a request or response with its content filter."""
 
 
 class ModelClient(Protocol):
@@ -100,8 +106,8 @@ class OpenAICompatibleClient:
                 "do not give setup steps; "
                 "return answerable=false so the ticket is escalated. "
                 "Reply in the customer's language. "
-                "Keep placeholders unchanged. Return fields answerable, claims (each with text and "
-                "article_ids), and follow_up_question."
+                "Keep placeholders unchanged. Every factual sentence must be a claim with article "
+                "IDs. Do not add uncited prose. Return fields answerable and claims."
             )
         else:
             system += (
@@ -128,33 +134,84 @@ class OpenAICompatibleClient:
         else:
             body["model"] = self._settings.model_name
         try:
-            async with httpx.AsyncClient(
-                timeout=self._settings.model_timeout_seconds,
-                transport=self._transport,
-            ) as client:
-                response = await client.post(self._request_url(), headers=headers, json=body)
-            if response.status_code == 429:
-                raise ModelError("Model provider rate limit reached")
-            response.raise_for_status()
-            data = response.json()
-            content = data["choices"][0]["message"]["content"]
-            usage = data.get("usage", {})
-            if not isinstance(content, str):
-                raise ModelError("Model provider returned no text content")
-            return ModelResult(
-                content=content,
-                input_tokens=int(usage.get("prompt_tokens", 0)),
-                output_tokens=int(usage.get("completion_tokens", 0)),
-            )
-        except httpx.TimeoutException as exc:
-            raise ModelError("Model provider timed out") from exc
-        except httpx.RequestError as exc:
-            raise ModelError("Could not reach model provider") from exc
+            async with asyncio.timeout(self._settings.request_deadline_seconds):
+                for attempt in range(3):
+                    try:
+                        async with httpx.AsyncClient(
+                            timeout=self._settings.model_timeout_seconds,
+                            transport=self._transport,
+                        ) as client:
+                            response = await client.post(
+                                self._request_url(), headers=headers, json=body
+                            )
+                        if self._is_content_filter_response(response):
+                            raise ModelContentFilterError("Azure content filter rejected request")
+                        if response.status_code == 429 or response.status_code >= 500:
+                            if attempt == 2:
+                                raise ModelError(
+                                    f"Model provider returned HTTP {response.status_code}"
+                                )
+                            delay = retry_delay(attempt, response.headers.get("Retry-After"))
+                            logger.warning(
+                                "model_provider_retry",
+                                extra={
+                                    "event": "provider_retry",
+                                    "attempt": attempt + 1,
+                                    "status_code": response.status_code,
+                                },
+                            )
+                            await asyncio.sleep(delay)
+                            continue
+                        response.raise_for_status()
+                        data = response.json()
+                        choice = data["choices"][0]
+                        if choice.get("finish_reason") == "content_filter":
+                            raise ModelContentFilterError(
+                                "Azure content filter stopped model response"
+                            )
+                        content = choice["message"]["content"]
+                        usage = data.get("usage", {})
+                        if not isinstance(content, str):
+                            raise ModelError("Model provider returned no text content")
+                        return ModelResult(
+                            content=content,
+                            input_tokens=int(usage.get("prompt_tokens", 0)),
+                            output_tokens=int(usage.get("completion_tokens", 0)),
+                        )
+                    except httpx.TimeoutException as exc:
+                        if attempt == 2:
+                            raise ModelError("Model provider timed out") from exc
+                        logger.warning(
+                            "model_provider_retry",
+                            extra={"event": "provider_retry", "attempt": attempt + 1},
+                        )
+                        await asyncio.sleep(retry_delay(attempt, None))
+                    except httpx.RequestError as exc:
+                        raise ModelError("Could not reach model provider") from exc
+        except TimeoutError as exc:
+            raise ModelError("Model request deadline exceeded") from exc
+        except ModelError:
+            raise
         except httpx.HTTPStatusError as exc:
             logger.warning("model_provider_http_error", extra={"event": "provider_http_error"})
             raise ModelError(f"Model provider returned HTTP {exc.response.status_code}") from exc
         except (AttributeError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise ModelError("Model provider returned an invalid response envelope") from exc
+        raise ModelError("Model provider retry attempts exhausted")
+
+    @staticmethod
+    def _is_content_filter_response(response: httpx.Response) -> bool:
+        if response.status_code != 400:
+            return False
+        try:
+            payload = response.json()
+        except ValueError:
+            return False
+        error = payload.get("error", {}) if isinstance(payload, dict) else {}
+        code = error.get("code") if isinstance(error, dict) else None
+        inner = error.get("innererror", {}) if isinstance(error, dict) else {}
+        inner_code = inner.get("code") if isinstance(inner, dict) else None
+        return code == "content_filter" or inner_code == "content_filter"
 
 
 class AzureOpenAIClient(OpenAICompatibleClient):

@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 
-from app.models import AzureOpenAIClient, OpenAICompatibleClient
+from app.models import AzureOpenAIClient, ModelContentFilterError, OpenAICompatibleClient
 from app.settings import Settings
 
 
@@ -205,3 +206,109 @@ def test_azure_openai_accepts_endpoint_with_v1_path() -> None:
     assert client._request_url() == (
         "https://example-resource.openai.azure.com/openai/v1/chat/completions"
     )
+
+
+async def test_model_retries_429_and_honors_zero_retry_after() -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        del request
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": '{"ok":true}'}}]}
+        )
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="openrouter",
+        model_api_key="test-key",
+        request_deadline_seconds=2,
+    )
+    result = await OpenAICompatibleClient(
+        settings, transport=httpx.MockTransport(handler)
+    ).complete("triage", {})
+
+    assert result.content == '{"ok":true}'
+    assert calls == 2
+
+
+async def test_model_retries_timeout_within_bounded_deadline() -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ReadTimeout("mock timeout", request=request)
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": '{"ok":true}'}}]}
+        )
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="openrouter",
+        model_api_key="test-key",
+        request_deadline_seconds=2,
+    )
+    result = await OpenAICompatibleClient(
+        settings, transport=httpx.MockTransport(handler)
+    ).complete("triage", {})
+
+    assert result.content == '{"ok":true}'
+    assert calls == 2
+
+
+async def test_azure_content_filter_http_400_is_not_retried() -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        del request
+        calls += 1
+        return httpx.Response(400, json={"error": {"code": "content_filter"}})
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="azure_openai",
+        azure_openai_endpoint="https://example-resource.openai.azure.com",
+        azure_openai_api_key="test-key",
+        model_name="chat-deployment",
+    )
+    client = AzureOpenAIClient(settings, transport=httpx.MockTransport(handler))
+
+    with pytest.raises(ModelContentFilterError):
+        await client.complete("triage", {})
+    assert calls == 1
+
+
+async def test_azure_content_filter_finish_reason_is_not_retried() -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        del request
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": ""}, "finish_reason": "content_filter"}
+                ]
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="azure_openai",
+        azure_openai_endpoint="https://example-resource.openai.azure.com",
+        azure_openai_api_key="test-key",
+        model_name="chat-deployment",
+    )
+    client = AzureOpenAIClient(settings, transport=httpx.MockTransport(handler))
+
+    with pytest.raises(ModelContentFilterError):
+        await client.complete("triage", {})
+    assert calls == 1

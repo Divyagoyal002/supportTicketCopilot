@@ -11,8 +11,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.responses import FileResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 
 from app.embeddings import AzureOpenAIEmbeddingClient, EmbeddingClient, EmbeddingError
 from app.logging_config import configure_logging, request_id_context
@@ -170,6 +171,21 @@ def create_app(
         description="Ticket triage and help-centre-grounded reply drafting.",
         lifespan=lifespan,
     )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        del request
+        oversized_body = any(
+            error.get("type") == "string_too_long"
+            and tuple(error.get("loc", ())) == ("body", "body")
+            for error in exc.errors()
+        )
+        if oversized_body:
+            return JSONResponse({"detail": "Request body exceeds the hard size limit"}, 413)
+        return JSONResponse({"detail": "Request validation failed"}, 422)
+
     app.add_middleware(RequestIdMiddleware)
     app.state.support_service = service
     app.state.retriever = retriever

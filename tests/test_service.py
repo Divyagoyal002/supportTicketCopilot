@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from app.embeddings import EmbeddingError
-from app.models import ModelClient, ModelError, ModelResult, Task
+from app.models import ModelClient, ModelContentFilterError, ModelError, ModelResult, Task
 from app.retrieval import Chunk, HybridRetriever, SearchResponse, SearchResult, load_markdown_chunks
 from app.schemas import ReplyDraft, TicketRequest, TriageResponse
 from app.service import (
@@ -143,6 +143,66 @@ async def test_score_equal_to_raw_cosine_threshold_escalates() -> None:
 
     assert result.answerable is False
     assert result.needs_human is True
+
+
+@pytest.mark.asyncio
+async def test_content_filter_fallback_is_not_cached() -> None:
+    class FilterOnceModel:
+        calls = 0
+
+        async def complete(
+            self,
+            task: Task,
+            payload: dict[str, object],
+            validation_error: str | None = None,
+        ) -> ModelResult:
+            self.calls += 1
+            if self.calls == 1:
+                raise ModelContentFilterError("filtered")
+            return await GroundedFakeModel().complete(task, payload, validation_error)
+
+    model = FilterOnceModel()
+    service = make_service(model)
+    ticket = TicketRequest(subject="Invoice help", body="Where can I find my invoice?")
+
+    first = await service.triage(ticket)
+    second = await service.triage(ticket)
+
+    assert first.needs_human is True
+    assert second.needs_human is False
+    assert model.calls == 2
+    assert service.total_content_filter_events == 1
+
+
+@pytest.mark.asyncio
+async def test_reply_content_filter_fallback_is_not_cached() -> None:
+    class FilterReplyOnceModel:
+        reply_calls = 0
+        grounded = GroundedFakeModel()
+
+        async def complete(
+            self,
+            task: Task,
+            payload: dict[str, object],
+            validation_error: str | None = None,
+        ) -> ModelResult:
+            if task == "reply":
+                self.reply_calls += 1
+                if self.reply_calls == 1:
+                    raise ModelContentFilterError("filtered")
+            return await self.grounded.complete(task, payload, validation_error)
+
+    model = FilterReplyOnceModel()
+    service = make_service(model)
+    ticket = TicketRequest(subject="Invoice help", body="Where can I find my invoice?")
+
+    first = await service.reply(ticket)
+    second = await service.reply(ticket)
+
+    assert first.answerable is False
+    assert second.answerable is True
+    assert model.reply_calls == 2
+    assert service.total_content_filter_events == 1
 
 
 @pytest.mark.asyncio
@@ -326,6 +386,15 @@ def test_model_output_schemas_reject_extra_fields() -> None:
                 "summary": "Question",
                 "needs_human": False,
                 "unexpected": True,
+            }
+        )
+
+    with pytest.raises(ValueError):
+        ReplyDraft.model_validate(
+            {
+                "answerable": True,
+                "claims": [{"text": "Invoice facts", "article_ids": ["KB-001"]}],
+                "follow_up_question": "Your refund is already processed?",
             }
         )
     with pytest.raises(ValueError):

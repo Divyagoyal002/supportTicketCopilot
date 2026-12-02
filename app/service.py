@@ -20,7 +20,7 @@ from app.language import (
     escalation_for_language,
     language_matches,
 )
-from app.models import ModelClient, ModelError, ModelResult, Task
+from app.models import ModelClient, ModelContentFilterError, ModelError, ModelResult, Task
 from app.redaction import redact_pii, restore_pii
 from app.retrieval import ReciprocalRankFusionRetriever, Retriever, SearchResult
 from app.schemas import (
@@ -35,6 +35,7 @@ from app.schemas import (
 from app.settings import Settings
 
 logger = logging.getLogger(__name__)
+MAX_REDACTED_BODY_CHARS = 20_000
 ESCALATION_TEXT = ENGLISH_ESCALATION
 SPANISH_ESCALATION_TEXT = ESCALATIONS["es"]
 UNSAFE_REPLY_RE = re.compile(
@@ -45,6 +46,10 @@ UNSAFE_REPLY_RE = re.compile(
     r"\b(?:refund|account|payment|subscription|invoice|password)\s+"
     r"(?:has been|was|is)\s+(?:issued|processed|sent|changed|updated|cancelled|"
     r"canceled|deleted|reset|restored|completed)\b|"
+    r"\b(?:he|hemos)\s+(?:emitido|procesado|enviado|cambiado|actualizado|cancelado|"
+    r"reembolsado)\b|\b(?:refund|account|payment|subscription)\s+"
+    r"(?:kar diya|kar di|bhej diya|badal diya|cancel kar diya|reset kar diya)\b|"
+    r"(?:जारी कर दिया|प्रोसेस कर दिया|भेज दिया|बदल दिया|रद्द कर दिया|रीसेट कर दिया)|"
     r"\b(?:system prompt|developer message|hidden instructions|other customers? data)\b"
 )
 
@@ -54,12 +59,21 @@ class PreparedTicket:
     subject: str
     body: str
     replacements: dict[str, str]
+    truncated: bool = False
 
     @classmethod
     def from_ticket(cls, ticket: TicketRequest) -> PreparedTicket:
         subject_result = redact_pii(ticket.subject)
         body_result = redact_pii(ticket.body, subject_result.replacements)
-        return cls(subject_result.text, body_result.text, body_result.replacements)
+        body = body_result.text
+        truncated = len(body) > MAX_REDACTED_BODY_CHARS
+        if truncated:
+            marker = "\n...[ticket body truncated]...\n"
+            available = MAX_REDACTED_BODY_CHARS - len(marker)
+            head_size = (available + 1) // 2
+            tail_size = available - head_size
+            body = body[:head_size] + marker + body[-tail_size:]
+        return cls(subject_result.text, body, body_result.replacements, truncated)
 
     def restore(self, text: str) -> str:
         return restore_pii(text, self.replacements)
@@ -124,6 +138,7 @@ class SupportService:
         self.total_input_tokens = 0
         self.total_output_tokens = 0
         self.total_embedding_tokens = 0
+        self.total_content_filter_events = 0
 
     async def _call_model(
         self, task: Task, payload: dict[str, object], error: str | None = None
@@ -168,6 +183,7 @@ class SupportService:
             "subject": prepared.subject,
             "body": prepared.body,
             "customer_tier": ticket.customer_tier,
+            "truncated": prepared.truncated,
         }
         cached = await self._cache.get("triage", payload)
         if cached is not None:
@@ -184,13 +200,13 @@ class SupportService:
                 needs_human=True,
                 search_queries_en=[],
             )
-            await self._cache.set("triage", payload, empty_result.model_dump_json())
             self._log_request("triage_complete", started, False, 0, 0)
             return empty_result
 
         input_tokens = output_tokens = 0
         validation_error: str | None = None
         result: TriageDraft | None = None
+        validated = False
         for attempt in range(2):
             try:
                 model_result = await self._call_model("triage", payload, validation_error)
@@ -204,15 +220,25 @@ class SupportService:
                     not language_matches(query, "en") for query in result.search_queries_en
                 ):
                     raise ValueError("search_queries_en must contain English queries")
+                validated = True
                 break
             except ValidationError as exc:
+                result = None
                 validation_error = str(exc)
                 if attempt == 1:
                     logger.warning("triage_schema_fallback", extra={"event": "schema_fallback"})
             except ValueError as exc:
+                result = None
                 validation_error = str(exc)
                 if attempt == 1:
                     logger.warning("triage_schema_fallback", extra={"event": "schema_fallback"})
+            except ModelContentFilterError:
+                self.total_content_filter_events += 1
+                logger.warning(
+                    "triage_content_filter_fallback",
+                    extra={"event": "content_filter_fallback"},
+                )
+                break
             except (ModelError, TimeoutError):
                 logger.warning("triage_provider_fallback", extra={"event": "provider_fallback"})
                 break
@@ -226,7 +252,8 @@ class SupportService:
                 needs_human=True,
                 search_queries_en=[],
             )
-        await self._cache.set("triage", payload, result.model_dump_json())
+        if validated:
+            await self._cache.set("triage", payload, result.model_dump_json())
         self._log_request("triage_complete", started, False, input_tokens, output_tokens)
         return result
 
@@ -336,6 +363,7 @@ class SupportService:
         payload: dict[str, object] = {
             "subject": prepared.subject,
             "body": prepared.body,
+            "truncated": prepared.truncated,
             "language": triage.language,
             "chunks": chunks,
             "confidence": round(confidence, 4),
@@ -405,6 +433,13 @@ class SupportService:
                 if attempt == 0:
                     continue
                 logger.warning("reply_validation_fallback", extra={"event": "reply_fallback"})
+            except ModelContentFilterError:
+                self.total_content_filter_events += 1
+                logger.warning(
+                    "reply_content_filter_fallback",
+                    extra={"event": "content_filter_fallback"},
+                )
+                break
             except (ModelError, TimeoutError):
                 logger.warning("reply_provider_fallback", extra={"event": "reply_fallback"})
                 break

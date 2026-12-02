@@ -39,3 +39,16 @@ def test_restore_rejects_placeholders_not_created_for_this_request() -> None:
 
     with pytest.raises(ValueError, match="unknown PII placeholder"):
         prepared.restore("Email <EMAIL_7>")
+
+
+def test_ticket_is_redacted_before_head_and_tail_truncation() -> None:
+    middle = "private.middle@example.com"
+    body = "HEAD " + ("filler " * 3_000) + f" {middle} TAIL"
+    prepared = PreparedTicket.from_ticket(TicketRequest(body=body))
+
+    assert prepared.truncated is True
+    assert len(prepared.body) == 20_000
+    assert "HEAD" in prepared.body
+    assert "TAIL" in prepared.body
+    assert middle not in prepared.body
+    assert "<EMAIL_1>" in prepared.body
