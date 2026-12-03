@@ -44,6 +44,23 @@ def select_threshold(scores: list[tuple[str, float, bool, str]]) -> tuple[float,
     return threshold, false_answers, false_escalations
 
 
+def sweep_thresholds(
+    scores: list[tuple[str, float, bool, str]],
+) -> list[tuple[float, int, int]]:
+    """Measure false answers and escalations at development negative-score cutoffs."""
+    candidates = sorted(
+        {0.0, *(score for _, score, answerable, _ in scores if not answerable)}
+    )
+    return [
+        (
+            threshold,
+            sum(not answerable and score > threshold for _, score, answerable, _ in scores),
+            sum(answerable and score <= threshold for _, score, answerable, _ in scores),
+        )
+        for threshold in candidates
+    ]
+
+
 async def calibrate_threshold(settings: Settings | None = None) -> str:
     app_settings = settings or Settings()
     if app_settings.configuration_issues:
@@ -108,6 +125,12 @@ async def calibrate_threshold(settings: Settings | None = None) -> str:
         rows.append((ticket_id, score, bool(label["expected_article_ids"]), language))
 
     threshold, false_answers, false_escalations = select_threshold(rows)
+    sweep_rows = "\n".join(
+        f"| {candidate:.6f} | {candidate_false_answers} | {candidate_false_escalations} |"
+        for candidate, candidate_false_answers, candidate_false_escalations in sweep_thresholds(
+            rows
+        )
+    )
     language_scores: dict[str, list[float]] = defaultdict(list)
     for _, score, answerable, language in rows:
         if answerable:
@@ -135,6 +158,10 @@ than or equal to it.
 Recommended threshold: **{threshold:.6f}**  
 False answers on development: **{false_answers}**  
 False escalations on answerable development tickets: **{false_escalations}**
+
+| Raw cosine threshold | False answers | False escalations |
+|---:|---:|---:|
+{sweep_rows}
 
 | Language | Answerable tickets | Mean score | Escalated at threshold |
 |---|---:|---:|---:|
