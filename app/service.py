@@ -145,6 +145,7 @@ class SupportService:
         self.total_output_tokens = 0
         self.total_embedding_tokens = 0
         self.total_content_filter_events = 0
+        self.total_fallback_events = 0
 
     async def _call_model(
         self, task: Task, payload: dict[str, object], error: str | None = None
@@ -249,6 +250,7 @@ class SupportService:
                 logger.warning("triage_provider_fallback", extra={"event": "provider_fallback"})
                 break
         if result is None:
+            self.total_fallback_events += 1
             result = TriageDraft(
                 category=Category.OTHER,
                 urgency=Urgency.MEDIUM,
@@ -310,6 +312,7 @@ class SupportService:
         triage = triage_result or await self._triage_internal(ticket)
         english_queries = triage.search_queries_en
         if not english_queries:
+            self.total_fallback_events += 1
             return await self._escalation_response(prepared, started)
         try:
             if isinstance(self._retriever, ReciprocalRankFusionRetriever):
@@ -329,6 +332,7 @@ class SupportService:
                     )
                 )
         except EmbeddingError:
+            self.total_fallback_events += 1
             logger.warning("reply_retrieval_fallback", extra={"event": "retrieval_fallback"})
             return await self._escalation_response(prepared, started)
         embedding_tokens = sum(retrieval.embedding_tokens for retrieval in retrievals)
@@ -426,6 +430,7 @@ class SupportService:
                     )
                 response = self._render_draft(draft, allowed_ids)
                 if UNSAFE_REPLY_RE.search(response.reply):
+                    self.total_fallback_events += 1
                     logger.warning(
                         "reply_action_promise_rejected", extra={"event": "unsafe_reply"}
                     )
@@ -464,6 +469,7 @@ class SupportService:
                 logger.warning("reply_provider_fallback", extra={"event": "reply_fallback"})
                 break
         if not reply_validated or draft is None or response is None or not draft.answerable:
+            self.total_fallback_events += 1
             return await self._escalation_response(
                 prepared,
                 started,
@@ -476,6 +482,7 @@ class SupportService:
         try:
             response.reply = prepared.restore(response.reply)
         except ValueError:
+            self.total_fallback_events += 1
             logger.warning("reply_unknown_placeholder", extra={"event": "unsafe_reply"})
             return await self._escalation_response(
                 prepared,
