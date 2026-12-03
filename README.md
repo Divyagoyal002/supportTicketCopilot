@@ -27,6 +27,9 @@ model-backed requests return a safe human-review response until configuration is
 
 The service listens on `http://localhost:8000`; the root URL opens the ticket interface,
 interactive API docs are at `/docs`, and `GET /health` checks that the service is running.
+The web interface is for demonstration; the same API can be integrated with a support platform to
+triage incoming tickets and draft replies. Validate deployment quota, latency and escalation rates
+before using it for a volume such as 2,000 tickets per day.
 
 ## Deploy to Vercel
 
