@@ -15,8 +15,30 @@ from app.retries import retry_delay
 from app.settings import Settings
 
 Task = Literal["triage", "reply", "escalation", "judge"]
-PROMPT_VERSION = "support-copilot-v1"
+PROMPT_VERSION = "support-copilot-v2"
 logger = logging.getLogger(__name__)
+
+REPLY_JSON_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "answerable": {"type": "boolean"},
+        "claims": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "article_ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["text", "article_ids"],
+                "additionalProperties": False,
+            },
+        },
+        "follow_up_question": {"type": "string"},
+    },
+    "required": ["answerable", "claims", "follow_up_question"],
+    "additionalProperties": False,
+}
 
 
 @dataclass(frozen=True)
@@ -111,6 +133,12 @@ class OpenAICompatibleClient:
         elif task == "reply":
             system += (
                 " Draft a reply using only supplied help-centre chunks. "
+                "Return exactly this JSON structure. Claims must be an array of objects, "
+                "never strings: "
+                '{"answerable":true,"claims":[{"text":"...","article_ids":["KB-001"]}],'
+                '"follow_up_question":""}. If answerable is false, claims must be an empty '
+                "array. If validation_error_to_correct is present in the user data, correct every "
+                "listed issue and return the complete object again. "
                 "Put each factual claim in its own claim. Cite the supplied article IDs. "
                 "A general integration setup article does not confirm that a specific service or "
                 "technology is supported. Only say a named integration is supported when the "
@@ -151,7 +179,18 @@ class OpenAICompatibleClient:
                 {"role": "system", "content": system},
                 {"role": "user", "content": json.dumps(request_payload, ensure_ascii=False)},
             ],
-            "response_format": {"type": "json_object"},
+            "response_format": (
+                {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "reply_draft",
+                        "strict": True,
+                        "schema": REPLY_JSON_SCHEMA,
+                    },
+                }
+                if task == "reply" and self._settings.model_backend == "azure_openai"
+                else {"type": "json_object"}
+            ),
         }
         if self._settings.model_backend == "openrouter":
             body["models"] = [self._settings.model_name, *self._settings.fallback_model_ids]

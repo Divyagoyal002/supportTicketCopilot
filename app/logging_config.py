@@ -29,7 +29,7 @@ class JsonFormatter(logging.Formatter):
             "status_code",
             "error_type",
             "failure_stage",
-            "schema_errors",
+            "validation_errors",
             "provider_status_code",
             "provider_error_code",
             "input_tokens",
@@ -45,7 +45,7 @@ class JsonFormatter(logging.Formatter):
         ):
             if hasattr(record, key):
                 event[key] = getattr(record, key)
-        return json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+        return json.dumps(event, ensure_ascii=False, indent=2)
 
 
 def configure_logging() -> None:

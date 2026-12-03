@@ -151,13 +151,19 @@ async def test_low_confidence_retrieval_escalates() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("content", "language", "expected_stage", "expected_schema_errors"),
+    ("content", "language", "expected_stage", "expected_validation_errors"),
     [
         (
             '{"answerable": true, "claims": [}',
             "en",
             "schema_validation",
-            ["json_invalid:$"],
+            [
+                {
+                    "code": "json_invalid",
+                    "path": "$",
+                    "message": "Model output is not valid JSON.",
+                }
+            ],
         ),
         (
             json.dumps(
@@ -172,7 +178,13 @@ async def test_low_confidence_retrieval_escalates() -> None:
             ),
             "en",
             "schema_validation",
-            ["extra_forbidden:$unknown"],
+            [
+                {
+                    "code": "extra_forbidden",
+                    "path": "$extra_field",
+                    "message": "Unexpected field; only fields in the reply schema are allowed.",
+                }
+            ],
         ),
         (
             json.dumps(
@@ -185,7 +197,13 @@ async def test_low_confidence_retrieval_escalates() -> None:
             ),
             "en",
             "schema_validation",
-            ["missing:answerable"],
+            [
+                {
+                    "code": "missing",
+                    "path": "answerable",
+                    "message": "Required field is missing.",
+                }
+            ],
         ),
         (
             json.dumps(
@@ -225,7 +243,7 @@ async def test_reply_validation_fallback_logs_safe_failure_stage(
     content: str,
     language: str,
     expected_stage: str,
-    expected_schema_errors: list[str] | None,
+    expected_validation_errors: list[dict[str, str]] | None,
 ) -> None:
     caplog.set_level(logging.WARNING)
     model = FakeModel([content, content], response_task="reply")
@@ -249,10 +267,50 @@ async def test_reply_validation_fallback_logs_safe_failure_stage(
     assert result.answerable is False
     assert warning.failure_stage == expected_stage
     assert warning.attempt == 2
-    assert warning.__dict__.get("schema_errors") == expected_schema_errors
+    assert warning.__dict__.get("validation_errors") == expected_validation_errors
     assert "Download the invoice from Billing" not in caplog.text
     assert "private_prompt_fragment" not in caplog.text
     assert "DO_NOT_LOG_THIS_VALUE" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_reply_schema_failure_retries_with_safe_actionable_json_feedback() -> None:
+    invalid = json.dumps(
+        {
+            "answerable": True,
+            "claims": [{"private_prompt_fragment": "DO_NOT_SEND_THIS_BACK"}],
+            "follow_up_question": "",
+        }
+    )
+    valid = json.dumps(
+        {
+            "answerable": True,
+            "claims": [{"text": "The invoice is in Billing.", "article_ids": ["KB-001"]}],
+            "follow_up_question": "",
+        }
+    )
+    model = FakeModel([invalid, valid], response_task="reply")
+    triage = TriageDraft(
+        category="billing",
+        urgency="low",
+        sentiment="neutral",
+        language="en",
+        summary="Invoice question",
+        search_queries_en=["download invoice PDF"],
+    )
+
+    result = await make_service(model).reply(
+        TicketRequest(subject="Invoice PDF", body="Where can I download it?"), triage
+    )
+
+    assert result.answerable is True
+    assert model.calls == 2  # The reply and its single retry; triage was supplied by the test.
+    retry_feedback = model.validation_errors[-1]
+    assert retry_feedback is not None
+    feedback = json.loads(retry_feedback)
+    assert feedback[0]["path"] == "claims[0].text"
+    assert feedback[1]["path"] == "claims[0].article_ids"
+    assert "DO_NOT_SEND_THIS_BACK" not in retry_feedback
 
 
 @pytest.mark.asyncio

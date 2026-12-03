@@ -118,6 +118,96 @@ async def test_azure_judge_uses_optional_judge_deployment() -> None:
     assert body["model"] == "judge-deployment"
 
 
+async def test_azure_reply_requests_strict_reply_schema() -> None:
+    seen: dict[str, object] = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                '{"answerable":false,"claims":[],"follow_up_question":""}'
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="azure_openai",
+        azure_openai_endpoint="https://example-resource.openai.azure.com",
+        azure_openai_api_key="test-key",
+        model_name="support-gpt-mini",
+    )
+    await AzureOpenAIClient(settings, transport=httpx.MockTransport(handler)).complete(
+        "reply", {"subject": "Invoice", "body": "Where is it?", "chunks": []}
+    )
+
+    body = seen["body"]
+    assert isinstance(body, dict)
+    response_format = body["response_format"]
+    assert isinstance(response_format, dict)
+    assert response_format["type"] == "json_schema"
+    json_schema = response_format["json_schema"]
+    assert isinstance(json_schema, dict)
+    assert json_schema["strict"] is True
+    schema = json_schema["schema"]
+    assert isinstance(schema, dict)
+    assert schema["required"] == ["answerable", "claims", "follow_up_question"]
+    properties = schema["properties"]
+    assert isinstance(properties, dict)
+    claims = properties["claims"]
+    assert isinstance(claims, dict)
+    claim_schema = claims["items"]
+    assert isinstance(claim_schema, dict)
+    assert claim_schema["required"] == ["text", "article_ids"]
+    assert claim_schema["additionalProperties"] is False
+    assert schema["additionalProperties"] is False
+
+
+async def test_reply_prompt_explains_exact_claim_shape_and_schema_retry() -> None:
+    seen: dict[str, object] = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"ok":true}'}}]},
+        )
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="openrouter",
+        model_api_key="test-key",
+    )
+    client = OpenAICompatibleClient(settings, transport=httpx.MockTransport(handler))
+    await client.complete(
+        "reply",
+        {"subject": "Invoice", "body": "Where is it?", "chunks": []},
+        validation_error='[{"code":"missing","path":"claims[0].text"}]',
+    )
+
+    body = seen["body"]
+    assert isinstance(body, dict)
+    messages = body["messages"]
+    assert isinstance(messages, list)
+    system = messages[0]["content"]
+    assert isinstance(system, str)
+    assert "Claims must be an array of objects, never strings" in system
+    assert '"article_ids":["KB-001"]' in system
+    assert "correct every listed issue and return the complete object again" in system
+    user = json.loads(messages[1]["content"])
+    assert user["validation_error_to_correct"] == (
+        '[{"code":"missing","path":"claims[0].text"}]'
+    )
+
+
 async def test_triage_prompt_keeps_unrelated_shipping_out_of_saas_categories() -> None:
     seen: dict[str, object] = {}
 

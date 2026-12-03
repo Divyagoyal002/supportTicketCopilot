@@ -70,9 +70,17 @@ ACTION_REQUEST_RE = re.compile(
 )
 
 
-def _safe_reply_schema_errors(error: ValidationError) -> list[str]:
-    """Return schema codes and known paths; never include input values or messages."""
-    diagnostics: list[str] = []
+def _safe_reply_schema_errors(error: ValidationError) -> list[dict[str, str]]:
+    """Return readable schema diagnostics without model output values or raw messages."""
+    diagnostics: list[dict[str, str]] = []
+    safe_messages = {
+        "json_invalid": "Model output is not valid JSON.",
+        "missing": "Required field is missing.",
+        "extra_forbidden": "Unexpected field; only fields in the reply schema are allowed.",
+        "string_type": "Field must be a string.",
+        "bool_type": "Field must be a boolean.",
+        "list_type": "Field must be an array.",
+    }
     for detail in error.errors()[:3]:
         error_type = detail.get("type")
         safe_type = (
@@ -83,8 +91,8 @@ def _safe_reply_schema_errors(error: ValidationError) -> list[str]:
         )
         location = detail.get("loc", ())
         safe_parts: list[str] = []
-        if isinstance(location, tuple):
-            for part in location:
+        if isinstance(location, (tuple, list)):
+            for part_index, part in enumerate(location):
                 if isinstance(part, str) and part in REPLY_SCHEMA_FIELDS:
                     safe_parts.append(part)
                 elif isinstance(part, int) and 0 <= part < 1_000:
@@ -92,14 +100,31 @@ def _safe_reply_schema_errors(error: ValidationError) -> list[str]:
                         safe_parts[-1] += f"[{part}]"
                     else:
                         safe_parts.append(f"[{part}]")
+                elif safe_type == "extra_forbidden" and part_index == len(location) - 1:
+                    safe_parts.append("$extra_field")
+                    break
                 else:
-                    safe_parts = ["$unknown"]
+                    safe_parts.append("$unknown")
                     break
         else:
             safe_parts = ["$unknown"]
         safe_location = ".".join(safe_parts) if safe_parts else "$"
-        diagnostics.append(f"{safe_type}:{safe_location}")
-    return diagnostics or ["validation_error:$"]
+        diagnostics.append(
+            {
+                "code": safe_type,
+                "path": safe_location,
+                "message": safe_messages.get(
+                    safe_type, "Field has an invalid value or type."
+                ),
+            }
+        )
+    return diagnostics or [
+        {
+            "code": "validation_error",
+            "path": "$",
+            "message": "Model output does not match the reply schema.",
+        }
+    ]
 
 
 @dataclass(frozen=True)
@@ -649,9 +674,12 @@ class SupportService:
                 if isinstance(exc, ValidationError):
                     validation_failure_stage = "schema_validation"
                     safe_schema_errors = _safe_reply_schema_errors(exc)
+                    validation_error = json.dumps(
+                        safe_schema_errors, ensure_ascii=False, separators=(",", ":")
+                    )
                 else:
                     safe_schema_errors = None
-                validation_error = str(exc)[:1500]
+                    validation_error = str(exc)[:1500]
                 if attempt == 0:
                     continue
                 fallback_reason = f"reply_{validation_failure_stage}"
@@ -661,7 +689,7 @@ class SupportService:
                     "attempt": attempt + 1,
                 }
                 if safe_schema_errors is not None:
-                    validation_log_fields["schema_errors"] = safe_schema_errors
+                    validation_log_fields["validation_errors"] = safe_schema_errors
                 logger.warning(
                     "reply_validation_fallback",
                     extra=validation_log_fields,
