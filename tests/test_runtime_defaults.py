@@ -5,6 +5,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.embeddings import AzureOpenAIEmbeddingClient
 from app.main import create_app, make_model_client, make_retriever
 from app.models import AzureOpenAIClient
 from app.retrieval import ReciprocalRankFusionRetriever, load_markdown_chunks
@@ -64,3 +65,25 @@ async def test_missing_azure_config_is_visible_and_triage_escalates() -> None:
     assert response.status_code == 200
     assert response.json()["needs_human"] is True
     assert response.json()["category"] == "other"
+
+
+@pytest.mark.asyncio
+async def test_incomplete_azure_configuration_skips_embedding_initialization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_app(Settings(_env_file=None))
+    called = False
+
+    async def unexpected_embed(
+        self: AzureOpenAIEmbeddingClient, texts: object
+    ) -> object:
+        nonlocal called
+        del self, texts
+        called = True
+        raise AssertionError("embedding call must be skipped")
+
+    monkeypatch.setattr(AzureOpenAIEmbeddingClient, "embed", unexpected_embed)
+    async with app.router.lifespan_context(app):
+        pass
+
+    assert called is False

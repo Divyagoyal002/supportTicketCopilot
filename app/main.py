@@ -149,18 +149,24 @@ def create_app(
                 "retrieval_backend": type(retriever).__name__,
             },
         )
-        try:
-            await retriever.initialize()
-            index_tokens = getattr(retriever, "index_embedding_tokens", 0)
-            if index_tokens:
-                logger.info(
-                    "embedding_index_ready",
-                    extra={
-                        "event": "embedding_index_ready",
-                        "embedding_tokens": index_tokens,
-                    },
+        if not app_settings.configuration_issues:
+            try:
+                await retriever.initialize()
+                index_tokens = getattr(retriever, "index_embedding_tokens", 0)
+                if index_tokens:
+                    logger.info(
+                        "embedding_index_ready",
+                        extra={
+                            "event": "embedding_index_ready",
+                            "embedding_tokens": index_tokens,
+                        },
+                    )
+            except EmbeddingError:
+                logger.warning(
+                    "embedding_index_unavailable",
+                    extra={"event": "embedding_index_unavailable"},
                 )
-        except EmbeddingError:
+        else:
             logger.warning(
                 "embedding_index_unavailable",
                 extra={"event": "embedding_index_unavailable"},

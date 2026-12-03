@@ -209,23 +209,31 @@ class SupportService:
         input_tokens: int,
         output_tokens: int,
         embedding_tokens: int = 0,
+        *,
+        decision_reason: str | None = None,
+        retrieval_scores: list[float] | None = None,
     ) -> None:
         cost = (
             input_tokens * self._settings.effective_cost_per_million_input_tokens_usd
             + output_tokens * self._settings.effective_cost_per_million_output_tokens_usd
             + embedding_tokens * self._settings.effective_cost_per_million_embedding_tokens_usd
         ) / 1_000_000
+        fields: dict[str, object] = {
+            "event": event,
+            "cache_hit": cache_hit,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "embedding_tokens": embedding_tokens,
+            "cost_usd": round(cost, 8),
+        }
+        if decision_reason is not None:
+            fields["decision_reason"] = decision_reason
+        if retrieval_scores is not None:
+            fields["retrieval_scores"] = retrieval_scores
         logger.info(
             event,
-            extra={
-                "event": event,
-                "cache_hit": cache_hit,
-                "latency_ms": round((time.perf_counter() - started) * 1000, 2),
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-                "embedding_tokens": embedding_tokens,
-                "cost_usd": round(cost, 8),
-            },
+            extra=fields,
         )
 
     async def _triage_internal(self, ticket: TicketRequest) -> TriageDraft:
@@ -255,6 +263,33 @@ class SupportService:
             )
             self._log_request("triage_complete", started, False, 0, 0)
             return empty_result
+
+        if self._settings.configuration_issues:
+            self.total_fallback_events += 1
+            flags: list[str] = []
+            if not ticket.body.strip():
+                flags.append("empty_body")
+            if prepared.truncated:
+                flags.append("truncated")
+            config_fallback = TriageDraft(
+                category=Category.OTHER,
+                urgency=Urgency.MEDIUM,
+                sentiment="neutral",
+                language="unknown",
+                summary="The ticket needs review because Azure configuration is incomplete.",
+                needs_human=True,
+                flags=flags,
+                search_queries_en=[],
+            )
+            self._log_request(
+                "triage_complete",
+                started,
+                False,
+                0,
+                0,
+                decision_reason="azure_configuration_incomplete",
+            )
+            return config_fallback
 
         input_tokens = output_tokens = 0
         validation_error: str | None = None
@@ -340,6 +375,8 @@ class SupportService:
         output_tokens: int = 0,
         embedding_tokens: int = 0,
         draft_cache_hit: bool = False,
+        decision_reason: str = "answerability_escalation",
+        retrieval_scores: list[float] | None = None,
     ) -> ReplyResponse:
         language = detect_language(f"{prepared.subject} {prepared.body}")
         reply = escalation_for_language(language)
@@ -357,6 +394,8 @@ class SupportService:
             input_tokens,
             output_tokens,
             embedding_tokens,
+            decision_reason=decision_reason,
+            retrieval_scores=retrieval_scores,
         )
         return response
 
@@ -383,11 +422,20 @@ class SupportService:
         if not original_query:
             self._log_request("reply_escalated", started, False, 0, 0)
             return ReplyResponse(answerable=False, reply=ESCALATION_TEXT, needs_human=True)
+        if self._settings.configuration_issues:
+            self.total_fallback_events += 1
+            return await self._escalation_response(
+                prepared,
+                started,
+                decision_reason="azure_configuration_incomplete",
+            )
         triage = triage_result or await self._triage_internal(ticket)
         english_queries = triage.search_queries_en
         if not english_queries:
             self.total_fallback_events += 1
-            return await self._escalation_response(prepared, started)
+            return await self._escalation_response(
+                prepared, started, decision_reason="missing_english_search_queries"
+            )
         try:
             if isinstance(self._retriever, ReciprocalRankFusionRetriever):
                 retrievals = await asyncio.gather(
@@ -408,22 +456,31 @@ class SupportService:
         except EmbeddingError:
             self.total_fallback_events += 1
             logger.warning("reply_retrieval_fallback", extra={"event": "retrieval_fallback"})
-            return await self._escalation_response(prepared, started)
+            return await self._escalation_response(
+                prepared, started, decision_reason="embedding_error"
+            )
         except Exception as exc:
             self.total_fallback_events += 1
             logger.warning(
                 "reply_retrieval_unexpected_fallback",
                 extra={"event": "retrieval_fallback", "error_type": type(exc).__name__},
             )
-            return await self._escalation_response(prepared, started)
+            return await self._escalation_response(
+                prepared, started, decision_reason="retrieval_error"
+            )
         embedding_tokens = sum(retrieval.embedding_tokens for retrieval in retrievals)
         self.total_embedding_tokens += embedding_tokens
+        retrieval_scores = [round(retrieval.confidence, 4) for retrieval in retrievals]
         if not retrievals or any(
             retrieval.confidence <= self._settings.retrieval_confidence_threshold
             for retrieval in retrievals
         ):
             return await self._escalation_response(
-                prepared, started, embedding_tokens=embedding_tokens
+                prepared,
+                started,
+                embedding_tokens=embedding_tokens,
+                decision_reason="low_raw_cosine",
+                retrieval_scores=retrieval_scores,
             )
 
         unique_results: dict[tuple[str, str, str], SearchResult] = {}
@@ -442,7 +499,11 @@ class SupportService:
         confidence = min(retrieval.confidence for retrieval in retrievals)
         if not matches:
             return await self._escalation_response(
-                prepared, started, embedding_tokens=embedding_tokens
+                prepared,
+                started,
+                embedding_tokens=embedding_tokens,
+                decision_reason="no_retrieved_chunks",
+                retrieval_scores=retrieval_scores,
             )
 
         chunks = [
@@ -486,7 +547,16 @@ class SupportService:
                     return await self._escalation_response(
                         prepared, started, draft_cache_hit=True
                     )
-                self._log_request("reply_complete", started, True, 0, 0, embedding_tokens)
+                self._log_request(
+                    "reply_complete",
+                    started,
+                    True,
+                    0,
+                    0,
+                    embedding_tokens,
+                    decision_reason="cached_grounded_reply",
+                    retrieval_scores=retrieval_scores,
+                )
                 return cached_response
 
         input_tokens = output_tokens = 0
@@ -585,6 +655,8 @@ class SupportService:
             input_tokens,
             output_tokens,
             embedding_tokens,
+            decision_reason="grounded_reply",
+            retrieval_scores=retrieval_scores,
         )
         return response
 

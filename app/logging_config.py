@@ -34,6 +34,10 @@ class JsonFormatter(logging.Formatter):
             "cost_usd",
             "retrieval_backend",
             "missing_settings",
+            "attempt",
+            "decision_reason",
+            "retrieval_scores",
+            "language",
         ):
             if hasattr(record, key):
                 event[key] = getattr(record, key)
