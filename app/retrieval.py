@@ -119,34 +119,62 @@ def load_markdown_chunks(directory: Path, chunk_size: int = 500, overlap: int = 
         raw = path.read_text(encoding="utf-8")
         title = path.stem
         sections: list[tuple[str, list[str]]] = []
-        heading = title
+        heading_path: list[str] = []
         lines: list[str] = []
         for line in raw.splitlines():
             match = HEADING_RE.match(line)
             if match:
                 if lines:
-                    sections.append((heading, lines))
-                heading = match.group(2)
+                    sections.append((" > ".join(heading_path) or title, lines))
+                level = len(match.group(1))
+                heading_path = heading_path[: level - 1]
+                heading_path.append(match.group(2))
                 lines = []
             else:
                 lines.append(line)
         if lines:
-            sections.append((heading, lines))
+            sections.append((" > ".join(heading_path) or title, lines))
 
-        for section_heading, section_lines in sections:
-            section_text = "\n".join(section_lines).strip()
-            if not section_text:
-                continue
-            # Include headings in each chunk so a short section keeps its context.
-            content = f"{section_heading}. {section_text}"
-            for part in _split_section(content, chunk_size, overlap):
-                article_match = re.match(r"^(KB-\d{3})", path.stem)
+        article_id_match = re.match(r"^(KB-\d{3})", path.stem)
+        article_id = article_id_match.group(1) if article_id_match else path.stem
+        article_title = title.replace("-", " ")
+        nonempty_sections = [
+            (section_heading, "\n".join(section_lines).strip())
+            for section_heading, section_lines in sections
+            if "\n".join(section_lines).strip()
+        ]
+        if not nonempty_sections:
+            continue
+
+        article_word_count = sum(
+            len(f"{article_title} {section_heading} {section_text}".split())
+            for section_heading, section_text in nonempty_sections
+        )
+        if article_word_count <= chunk_size:
+            text = "\n".join(
+                f"{article_title}. {section_heading}. {section_text}"
+                for section_heading, section_text in nonempty_sections
+            )
+            chunks.append(
+                Chunk(
+                    article_id=article_id,
+                    title=article_title,
+                    heading=nonempty_sections[0][0],
+                    text=text,
+                )
+            )
+            continue
+
+        for section_heading, section_text in nonempty_sections:
+            prefix = f"{article_title}. {section_heading}."
+            section_size = max(1, chunk_size - len(prefix.split()))
+            for part in _split_section(section_text, section_size, overlap):
                 chunks.append(
                     Chunk(
-                        article_id=article_match.group(1) if article_match else path.stem,
-                        title=title.replace("-", " "),
+                        article_id=article_id,
+                        title=article_title,
                         heading=section_heading,
-                        text=part,
+                        text=f"{prefix} {part}",
                     )
                 )
     return chunks
