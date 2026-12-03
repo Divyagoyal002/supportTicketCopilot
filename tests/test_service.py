@@ -9,7 +9,7 @@ import pytest
 from app.embeddings import EmbeddingError
 from app.models import ModelClient, ModelContentFilterError, ModelError, ModelResult, Task
 from app.retrieval import Chunk, HybridRetriever, SearchResponse, SearchResult, load_markdown_chunks
-from app.schemas import ReplyDraft, TicketRequest, TriageResponse
+from app.schemas import ReplyDraft, TicketRequest, TriageDraft, TriageResponse
 from app.service import (
     ESCALATION_TEXT,
     SPANISH_ESCALATION_TEXT,
@@ -147,6 +147,116 @@ async def test_low_confidence_retrieval_escalates() -> None:
     assert result.answerable is False
     assert result.needs_human is True
     assert result.reply == ESCALATION_TEXT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "language", "expected_stage"),
+    [
+        ('{"answerable": true, "claims": [}', "en", "schema_validation"),
+        (
+            json.dumps(
+                {
+                    "answerable": True,
+                    "claims": [
+                        {"text": "The invoice is under Billing.", "article_ids": ["KB-999"]}
+                    ],
+                    "follow_up_question": "",
+                }
+            ),
+            "en",
+            "citation_validation",
+        ),
+        (
+            json.dumps(
+                {
+                    "answerable": True,
+                    "claims": [
+                        {
+                            "text": "Download the invoice from Billing.",
+                            "article_ids": ["KB-001"],
+                        }
+                    ],
+                    "follow_up_question": "",
+                }
+            ),
+            "es",
+            "language_validation",
+        ),
+    ],
+)
+async def test_reply_validation_fallback_logs_safe_failure_stage(
+    caplog: pytest.LogCaptureFixture,
+    content: str,
+    language: str,
+    expected_stage: str,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    model = FakeModel([content, content], response_task="reply")
+    triage = TriageDraft(
+        category="billing",
+        urgency="low",
+        sentiment="neutral",
+        language=language,
+        summary="Invoice question",
+        search_queries_en=["download invoice PDF"],
+    )
+
+    result = await make_service(model).reply(
+        TicketRequest(subject="Invoice PDF", body="Where can I download the latest invoice?"),
+        triage,
+    )
+
+    warning = next(
+        record for record in caplog.records if record.message == "reply_validation_fallback"
+    )
+    assert result.answerable is False
+    assert warning.failure_stage == expected_stage
+    assert warning.attempt == 2
+    assert "Download the invoice from Billing" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_reply_provider_log_identifies_quota_exhaustion(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class QuotaExhaustedModel:
+        async def complete(
+            self,
+            task: Task,
+            payload: dict[str, object],
+            validation_error: str | None = None,
+        ) -> ModelResult:
+            del payload, validation_error
+            if task == "reply":
+                raise ModelError(
+                    "provider quota exhausted",
+                    status_code=429,
+                    provider_code="insufficient_quota",
+                )
+            return await GroundedFakeModel().complete(task, {}, None)
+
+    caplog.set_level(logging.WARNING)
+    triage = TriageDraft(
+        category="billing",
+        urgency="low",
+        sentiment="neutral",
+        language="en",
+        summary="Invoice question",
+        search_queries_en=["download invoice PDF"],
+    )
+
+    result = await make_service(QuotaExhaustedModel()).reply(
+        TicketRequest(subject="Invoice PDF", body="Where can I download it?"), triage
+    )
+
+    warning = next(
+        record for record in caplog.records if record.message == "reply_provider_fallback"
+    )
+    assert result.answerable is False
+    assert warning.failure_stage == "provider_quota_exhausted"
+    assert warning.provider_status_code == 429
+    assert warning.provider_error_code == "insufficient_quota"
 
 
 @pytest.mark.asyncio

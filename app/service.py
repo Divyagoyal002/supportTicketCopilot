@@ -564,12 +564,16 @@ class SupportService:
         draft: ReplyDraft | None = None
         response: ReplyResponse | None = None
         reply_validated = False
+        validation_failure_stage = "model_call"
+        fallback_reason = "answerability_escalation"
         allowed_ids = {str(chunk["article_id"]) for chunk in chunks}
         for attempt in range(2):
+            validation_failure_stage = "model_call"
             try:
                 model_result = await self._call_model("reply", payload, validation_error)
                 input_tokens += model_result.input_tokens
                 output_tokens += model_result.output_tokens
+                validation_failure_stage = "schema_validation"
                 draft = ReplyDraft.model_validate_json(model_result.content)
                 if not draft.answerable:
                     return await self._escalation_response(
@@ -579,6 +583,7 @@ class SupportService:
                         output_tokens=output_tokens,
                         embedding_tokens=embedding_tokens,
                     )
+                validation_failure_stage = "citation_validation"
                 response = self._render_draft(draft, allowed_ids)
                 if UNSAFE_REPLY_RE.search(response.reply):
                     self.total_fallback_events += 1
@@ -595,6 +600,7 @@ class SupportService:
                 response.needs_human = triage.needs_human or bool(
                     ACTION_REQUEST_RE.search(f"{ticket.subject}\n{ticket.body}")
                 )
+                validation_failure_stage = "language_validation"
                 language_error = self._draft_language_error(draft, triage.language)
                 if language_error is not None:
                     validation_error = language_error
@@ -605,24 +611,66 @@ class SupportService:
                 reply_validated = True
                 break
             except (ValidationError, ValueError) as exc:
+                if isinstance(exc, ValidationError):
+                    validation_failure_stage = "schema_validation"
                 validation_error = str(exc)[:1500]
                 if attempt == 0:
                     continue
-                logger.warning("reply_validation_fallback", extra={"event": "reply_fallback"})
+                fallback_reason = f"reply_{validation_failure_stage}"
+                logger.warning(
+                    "reply_validation_fallback",
+                    extra={
+                        "event": "reply_fallback",
+                        "failure_stage": validation_failure_stage,
+                        "attempt": attempt + 1,
+                    },
+                )
             except ModelContentFilterError:
                 self.total_content_filter_events += 1
+                fallback_reason = "reply_content_filter"
                 logger.warning(
                     "reply_content_filter_fallback",
-                    extra={"event": "content_filter_fallback"},
+                    extra={
+                        "event": "content_filter_fallback",
+                        "failure_stage": "provider_content_filter",
+                    },
                 )
                 break
-            except (ModelError, TimeoutError):
-                logger.warning("reply_provider_fallback", extra={"event": "reply_fallback"})
+            except (ModelError, TimeoutError) as exc:
+                provider_status_code = exc.status_code if isinstance(exc, ModelError) else None
+                provider_error_code = exc.provider_code if isinstance(exc, ModelError) else None
+                if isinstance(exc, TimeoutError):
+                    validation_failure_stage = "provider_timeout"
+                elif (
+                    provider_status_code == 429
+                    and provider_error_code is not None
+                    and "quota" in provider_error_code.lower()
+                ):
+                    validation_failure_stage = "provider_quota_exhausted"
+                elif provider_status_code == 429:
+                    validation_failure_stage = "provider_rate_limited"
+                else:
+                    validation_failure_stage = "provider_error"
+                fallback_reason = f"reply_{validation_failure_stage}"
+                fields: dict[str, object] = {
+                    "event": "reply_fallback",
+                    "failure_stage": validation_failure_stage,
+                }
+                if provider_status_code is not None:
+                    fields["provider_status_code"] = provider_status_code
+                if provider_error_code is not None:
+                    fields["provider_error_code"] = provider_error_code
+                logger.warning("reply_provider_fallback", extra=fields)
                 break
             except Exception as exc:
+                fallback_reason = "reply_unexpected_model_error"
                 logger.warning(
                     "reply_unexpected_model_fallback",
-                    extra={"event": "reply_fallback", "error_type": type(exc).__name__},
+                    extra={
+                        "event": "reply_fallback",
+                        "failure_stage": "unexpected_model_error",
+                        "error_type": type(exc).__name__,
+                    },
                 )
                 break
         if not reply_validated or draft is None or response is None or not draft.answerable:
@@ -633,6 +681,7 @@ class SupportService:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 embedding_tokens=embedding_tokens,
+                decision_reason=fallback_reason,
             )
 
         await self._cache.set("reply", payload, draft.model_dump_json())

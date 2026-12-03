@@ -7,7 +7,12 @@ import json
 import httpx
 import pytest
 
-from app.models import AzureOpenAIClient, ModelContentFilterError, OpenAICompatibleClient
+from app.models import (
+    AzureOpenAIClient,
+    ModelContentFilterError,
+    ModelError,
+    OpenAICompatibleClient,
+)
 from app.settings import Settings
 
 
@@ -260,6 +265,36 @@ async def test_model_retries_429_and_honors_zero_retry_after() -> None:
 
     assert result.content == '{"ok":true}'
     assert calls == 2
+
+
+async def test_model_quota_error_preserves_only_safe_provider_code() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "0"},
+            json={
+                "error": {
+                    "code": "insufficient_quota",
+                    "message": "Do not expose this provider message to logs.",
+                }
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="openrouter",
+        model_api_key="test-key",
+        request_deadline_seconds=2,
+    )
+    client = OpenAICompatibleClient(settings, transport=httpx.MockTransport(handler))
+
+    with pytest.raises(ModelError) as error:
+        await client.complete("reply", {})
+
+    assert error.value.status_code == 429
+    assert error.value.provider_code == "insufficient_quota"
+    assert "Do not expose" not in str(error.value)
 
 
 async def test_model_retries_timeout_within_bounded_deadline() -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -27,6 +28,17 @@ class ModelResult:
 
 class ModelError(RuntimeError):
     """A provider failure safe for the service layer to handle."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        provider_code: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.provider_code = provider_code
 
 
 class ModelContentFilterError(ModelError):
@@ -168,7 +180,9 @@ class OpenAICompatibleClient:
                         if response.status_code == 429 or response.status_code >= 500:
                             if attempt == 2:
                                 raise ModelError(
-                                    f"Model provider returned HTTP {response.status_code}"
+                                    f"Model provider returned HTTP {response.status_code}",
+                                    status_code=response.status_code,
+                                    provider_code=self._provider_error_code(response),
                                 )
                             delay = retry_delay(attempt, response.headers.get("Retry-After"))
                             logger.warning(
@@ -213,7 +227,11 @@ class OpenAICompatibleClient:
             raise
         except httpx.HTTPStatusError as exc:
             logger.warning("model_provider_http_error", extra={"event": "provider_http_error"})
-            raise ModelError(f"Model provider returned HTTP {exc.response.status_code}") from exc
+            raise ModelError(
+                f"Model provider returned HTTP {exc.response.status_code}",
+                status_code=exc.response.status_code,
+                provider_code=self._provider_error_code(exc.response),
+            ) from exc
         except (AttributeError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise ModelError("Model provider returned an invalid response envelope") from exc
         raise ModelError("Model provider retry attempts exhausted")
@@ -231,6 +249,19 @@ class OpenAICompatibleClient:
         inner = error.get("innererror", {}) if isinstance(error, dict) else {}
         inner_code = inner.get("code") if isinstance(inner, dict) else None
         return code == "content_filter" or inner_code == "content_filter"
+
+    @staticmethod
+    def _provider_error_code(response: httpx.Response) -> str | None:
+        """Return only a short machine code; never expose provider error messages."""
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        error = payload.get("error", {}) if isinstance(payload, dict) else {}
+        code = error.get("code") if isinstance(error, dict) else None
+        if not isinstance(code, str) or re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code) is None:
+            return None
+        return code
 
 
 class AzureOpenAIClient(OpenAICompatibleClient):
