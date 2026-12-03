@@ -1,28 +1,31 @@
 .PHONY: install run eval eval-retrieval calibrate test lint typecheck check
 
-install:
-	python -m pip install -e '.[dev]'
+PYTHON ?= python
+PORT ?= 8000
 
-run:
-	python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+install:
+	$(PYTHON) -m pip install -e '.[dev]'
+
+run: install
+	$(PYTHON) -m uvicorn app.main:app --host 0.0.0.0 --port $(PORT)
 
 eval:
-	python -m app.eval
+	$(PYTHON) -m app.eval
 
 eval-retrieval:
-	python -m app.eval_retrieval
+	$(PYTHON) -m app.eval_retrieval
 
 calibrate:
-	python -m app.calibrate_threshold
+	$(PYTHON) -m app.calibrate_threshold
 
 test:
-	python -m pytest
+	$(PYTHON) -m pytest
 
 lint:
-	python -m ruff check .
+	$(PYTHON) -m ruff check .
 
 typecheck:
-	python -m mypy .
+	$(PYTHON) -m mypy .
 
 check: lint typecheck test
 
