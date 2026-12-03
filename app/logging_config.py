@@ -29,6 +29,7 @@ class JsonFormatter(logging.Formatter):
             "status_code",
             "error_type",
             "failure_stage",
+            "schema_errors",
             "provider_status_code",
             "provider_error_code",
             "input_tokens",

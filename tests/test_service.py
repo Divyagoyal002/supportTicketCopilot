@@ -151,9 +151,42 @@ async def test_low_confidence_retrieval_escalates() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("content", "language", "expected_stage"),
+    ("content", "language", "expected_stage", "expected_schema_errors"),
     [
-        ('{"answerable": true, "claims": [}', "en", "schema_validation"),
+        (
+            '{"answerable": true, "claims": [}',
+            "en",
+            "schema_validation",
+            ["json_invalid:$"],
+        ),
+        (
+            json.dumps(
+                {
+                    "answerable": True,
+                    "claims": [
+                        {"text": "The invoice is available in Billing.", "article_ids": ["KB-001"]}
+                    ],
+                    "follow_up_question": "",
+                    "private_prompt_fragment": "DO_NOT_LOG_THIS_VALUE",
+                }
+            ),
+            "en",
+            "schema_validation",
+            ["extra_forbidden:$unknown"],
+        ),
+        (
+            json.dumps(
+                {
+                    "claims": [
+                        {"text": "The invoice is available in Billing.", "article_ids": ["KB-001"]}
+                    ],
+                    "follow_up_question": "",
+                }
+            ),
+            "en",
+            "schema_validation",
+            ["missing:answerable"],
+        ),
         (
             json.dumps(
                 {
@@ -166,6 +199,7 @@ async def test_low_confidence_retrieval_escalates() -> None:
             ),
             "en",
             "citation_validation",
+            None,
         ),
         (
             json.dumps(
@@ -182,6 +216,7 @@ async def test_low_confidence_retrieval_escalates() -> None:
             ),
             "es",
             "language_validation",
+            None,
         ),
     ],
 )
@@ -190,6 +225,7 @@ async def test_reply_validation_fallback_logs_safe_failure_stage(
     content: str,
     language: str,
     expected_stage: str,
+    expected_schema_errors: list[str] | None,
 ) -> None:
     caplog.set_level(logging.WARNING)
     model = FakeModel([content, content], response_task="reply")
@@ -213,7 +249,10 @@ async def test_reply_validation_fallback_logs_safe_failure_stage(
     assert result.answerable is False
     assert warning.failure_stage == expected_stage
     assert warning.attempt == 2
+    assert warning.__dict__.get("schema_errors") == expected_schema_errors
     assert "Download the invoice from Billing" not in caplog.text
+    assert "private_prompt_fragment" not in caplog.text
+    assert "DO_NOT_LOG_THIS_VALUE" not in caplog.text
 
 
 @pytest.mark.asyncio

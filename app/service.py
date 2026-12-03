@@ -43,6 +43,9 @@ from app.settings import Settings
 
 logger = logging.getLogger(__name__)
 MAX_REDACTED_BODY_CHARS = 20_000
+REPLY_SCHEMA_FIELDS = frozenset(
+    {"answerable", "claims", "text", "article_ids", "follow_up_question"}
+)
 ESCALATION_TEXT = ENGLISH_ESCALATION
 SPANISH_ESCALATION_TEXT = ESCALATIONS["es"]
 UNSAFE_REPLY_RE = re.compile(
@@ -65,6 +68,38 @@ ACTION_REQUEST_RE = re.compile(
     r"\bi need you to\s+(?:send|email|approve|issue|process|refund|change|update|"
     r"cancel|delete|reset|restore)\b"
 )
+
+
+def _safe_reply_schema_errors(error: ValidationError) -> list[str]:
+    """Return schema codes and known paths; never include input values or messages."""
+    diagnostics: list[str] = []
+    for detail in error.errors()[:3]:
+        error_type = detail.get("type")
+        safe_type = (
+            error_type
+            if isinstance(error_type, str)
+            and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", error_type)
+            else "validation_error"
+        )
+        location = detail.get("loc", ())
+        safe_parts: list[str] = []
+        if isinstance(location, tuple):
+            for part in location:
+                if isinstance(part, str) and part in REPLY_SCHEMA_FIELDS:
+                    safe_parts.append(part)
+                elif isinstance(part, int) and 0 <= part < 1_000:
+                    if safe_parts:
+                        safe_parts[-1] += f"[{part}]"
+                    else:
+                        safe_parts.append(f"[{part}]")
+                else:
+                    safe_parts = ["$unknown"]
+                    break
+        else:
+            safe_parts = ["$unknown"]
+        safe_location = ".".join(safe_parts) if safe_parts else "$"
+        diagnostics.append(f"{safe_type}:{safe_location}")
+    return diagnostics or ["validation_error:$"]
 
 
 @dataclass(frozen=True)
@@ -613,17 +648,23 @@ class SupportService:
             except (ValidationError, ValueError) as exc:
                 if isinstance(exc, ValidationError):
                     validation_failure_stage = "schema_validation"
+                    safe_schema_errors = _safe_reply_schema_errors(exc)
+                else:
+                    safe_schema_errors = None
                 validation_error = str(exc)[:1500]
                 if attempt == 0:
                     continue
                 fallback_reason = f"reply_{validation_failure_stage}"
+                validation_log_fields: dict[str, object] = {
+                    "event": "reply_fallback",
+                    "failure_stage": validation_failure_stage,
+                    "attempt": attempt + 1,
+                }
+                if safe_schema_errors is not None:
+                    validation_log_fields["schema_errors"] = safe_schema_errors
                 logger.warning(
                     "reply_validation_fallback",
-                    extra={
-                        "event": "reply_fallback",
-                        "failure_stage": validation_failure_stage,
-                        "attempt": attempt + 1,
-                    },
+                    extra=validation_log_fields,
                 )
             except ModelContentFilterError:
                 self.total_content_filter_events += 1
