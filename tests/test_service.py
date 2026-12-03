@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -95,6 +97,36 @@ async def test_timeout_or_429_style_provider_error_returns_safe_fallback() -> No
 
     assert result.category == "other"
     assert result.needs_human is True
+
+
+@pytest.mark.asyncio
+async def test_whole_reply_deadline_returns_safe_escalation() -> None:
+    class SlowModel:
+        async def complete(
+            self,
+            task: Task,
+            payload: dict[str, object],
+            validation_error: str | None = None,
+        ) -> ModelResult:
+            del task, payload, validation_error
+            await asyncio.sleep(0.05)
+            return ModelResult(content="{}")
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="openai_compatible",
+        model_api_key="test-key",
+        request_deadline_seconds=0.005,
+        retrieval_confidence_threshold=0,
+    )
+    service = SupportService(
+        SlowModel(), HybridRetriever(load_markdown_chunks(Path("kb"))), settings
+    )
+
+    reply = await service.reply(TicketRequest(subject="Invoice", body="Where is it?"))
+
+    assert reply.answerable is False
+    assert reply.needs_human is True
 
 
 @pytest.mark.asyncio
@@ -279,6 +311,45 @@ async def test_cache_entries_do_not_cross_deployment_or_prompt_versions() -> Non
     assert await first.get("triage", payload) == "cached"
     assert await other_deployment.get("triage", payload) is None
     assert await other_prompt.get("triage", payload) is None
+
+
+@pytest.mark.asyncio
+async def test_unexpected_model_exception_returns_safe_triage() -> None:
+    class BrokenModel:
+        async def complete(
+            self,
+            task: Task,
+            payload: dict[str, object],
+            validation_error: str | None = None,
+        ) -> ModelResult:
+            del task, payload, validation_error
+            raise RuntimeError("private ticket body must not be logged")
+
+    result = await make_service(BrokenModel()).triage(
+        TicketRequest(subject="Invoice question", body="Where is my invoice?")
+    )
+
+    assert result.category == "other"
+    assert result.needs_human is True
+
+
+@pytest.mark.asyncio
+async def test_ticket_text_and_pii_are_absent_from_service_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    ticket = TicketRequest(
+        subject="Invoice for private.customer@example.com",
+        body="Call +1 (415) 555-0199 about this private account detail.",
+    )
+
+    service = make_service()
+    await service.triage(ticket)
+    await service.reply(ticket)
+
+    assert "private.customer@example.com" not in caplog.text
+    assert "+1 (415) 555-0199" not in caplog.text
+    assert "private account detail" not in caplog.text
 
 
 @pytest.mark.asyncio

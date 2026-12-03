@@ -20,6 +20,15 @@ def test_default_runtime_uses_azure_chat_and_embedding_clients() -> None:
     assert isinstance(make_retriever(settings, chunks), ReciprocalRankFusionRetriever)
 
 
+def test_application_shares_one_concurrency_limit_with_embeddings() -> None:
+    app = create_app(Settings(_env_file=None))
+    service = app.state.support_service
+    retriever = app.state.retriever
+
+    assert service._semaphore is app.state.model_semaphore
+    assert retriever._vector._embedding_client._semaphore is app.state.model_semaphore
+
+
 def test_compose_defaults_to_azure_and_forwards_deployment_names() -> None:
     compose = Path("docker-compose.yml").read_text(encoding="utf-8")
 

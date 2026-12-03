@@ -19,6 +19,23 @@ async def test_http_endpoint_truncates_redacted_body_over_20000_characters() -> 
         response = await client.post("/triage", json={"subject": "large", "body": "x" * 20_001})
 
     assert response.status_code == 200
+    assert "truncated" in response.json()["flags"]
+
+
+@pytest.mark.asyncio
+async def test_empty_body_with_subject_is_triaged_and_flagged() -> None:
+    app = create_app(
+        Settings(_env_file=None, model_backend="openai_compatible", model_api_key="test-key"),
+        fake_client(),
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/triage", json={"subject": "Invoice question", "body": ""}
+        )
+
+    assert response.status_code == 200
+    assert "empty_body" in response.json()["flags"]
 
 
 @pytest.mark.asyncio
@@ -75,3 +92,32 @@ async def test_request_completion_log_is_json_and_correlated(
     assert request_event["method"] == "GET"
     assert request_event["route"] == "/health"
     assert request_event["status_code"] == 200
+
+
+@pytest.mark.asyncio
+async def test_request_id_is_present_on_server_error_log_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app = create_app(
+        Settings(_env_file=None, model_backend="openai_compatible", model_api_key="test-key"),
+        fake_client(),
+    )
+
+    async def fail() -> None:
+        raise RuntimeError("do not include exception text in logs")
+
+    app.add_api_route("/test-error", fail, methods=["GET"])
+    request_id = "68f54ab3-6ddd-4a56-8de8-1cd939f5cfe2"
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/test-error", headers={"X-Request-ID": request_id})
+
+    assert response.status_code == 500
+    events = [
+        json.loads(line)
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith("{")
+    ]
+    error_event = next(event for event in events if event.get("event") == "http_request_failed")
+    assert error_event["request_id"] == request_id
+    assert "do not include exception text" not in str(events)

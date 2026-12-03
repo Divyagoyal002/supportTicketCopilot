@@ -37,10 +37,11 @@ class AzureOpenAIEmbeddingClient:
         self,
         settings: Settings,
         transport: httpx.AsyncBaseTransport | None = None,
+        semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         self._settings = settings
         self._transport = transport
-        self._semaphore = asyncio.Semaphore(settings.model_max_concurrency)
+        self._semaphore = semaphore or asyncio.Semaphore(settings.model_max_concurrency)
 
     def _request_url(self) -> str:
         endpoint = self._settings.embedding_endpoint.rstrip("/")

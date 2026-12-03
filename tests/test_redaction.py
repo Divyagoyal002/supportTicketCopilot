@@ -52,3 +52,22 @@ def test_ticket_is_redacted_before_head_and_tail_truncation() -> None:
     assert "TAIL" in prepared.body
     assert middle not in prepared.body
     assert "<EMAIL_1>" in prepared.body
+
+
+def test_non_pii_dates_ids_amounts_versions_and_ip_addresses_are_preserved() -> None:
+    original = (
+        "Date 2025-01-28; order ORD-12345678; invoice INV-87654321; "
+        "code ERR-12345678; amount $12,345.67; version 2.4.1; IP 192.168.1.10"
+    )
+
+    assert redact_pii(original).text == original
+
+
+def test_non_ascii_card_and_international_phone_digits_are_redacted() -> None:
+    original = "Call +٩٧١ ٥٠ ١٢٣ ٤٥٦٧; card ٤١١١ ١١١١ ١١١١ ١١١١"
+    result = redact_pii(original)
+
+    assert "<PHONE_1>" in result.text
+    assert "<CARD_1>" in result.text
+    assert "+٩٧١ ٥٠ ١٢٣ ٤٥٦٧" not in result.text
+    assert "٤١١١ ١١١١ ١١١١ ١١١١" not in result.text

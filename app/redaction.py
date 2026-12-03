@@ -9,6 +9,13 @@ EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
 PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d(). -]{6,}\d(?!\w)")
 PLACEHOLDER_RE = re.compile(r"<[A-Z]+_\d+>")
+DATE_RE = re.compile(
+    r"(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})"
+)
+NON_PII_PREFIX_RE = re.compile(
+    r"(?i)(?:\b(?:order|ord|invoice|inv|ticket|error|err|code|version|ver)\s*[-#:]?\s*"
+    r"|\bUSD\s*|[$€£]\s*)$"
+)
 
 
 @dataclass(frozen=True)
@@ -63,15 +70,28 @@ def redact_pii(value: str, existing: dict[str, str] | None = None) -> RedactedTe
         return placeholder
 
     def replace_cards(match: re.Match[str]) -> str:
+        prefix = redacted[max(0, match.start() - 24) : match.start()]
+        if NON_PII_PREFIX_RE.search(prefix):
+            return match.group(0)
         return replace_match(match, "CARD")
 
     redacted = CARD_RE.sub(replace_cards, redacted)
     redacted = EMAIL_RE.sub(lambda match: replace_match(match, "EMAIL"), redacted)
 
     def replace_phone(match: re.Match[str]) -> str:
-        digits = sum(char.isdigit() for char in match.group(0))
+        original = match.group(0)
+        prefix = redacted[max(0, match.start() - 24) : match.start()]
+        if DATE_RE.fullmatch(original) or NON_PII_PREFIX_RE.search(prefix):
+            return original
+        pieces = original.split(".")
+        if len(pieces) == 4 and all(
+            piece.isascii() and piece.isdecimal() and 0 <= int(piece) <= 255
+            for piece in pieces
+        ):
+            return original
+        digits = sum(char.isdigit() for char in original)
         if not 8 <= digits <= 15:
-            return match.group(0)
+            return original
         return replace_match(match, "PHONE")
 
     redacted = PHONE_RE.sub(replace_phone, redacted)

@@ -157,11 +157,12 @@ class SupportService:
         model: ModelClient,
         retriever: Retriever,
         settings: Settings,
+        semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         self._model = model
         self._retriever = retriever
         self._settings = settings
-        self._semaphore = asyncio.Semaphore(settings.model_max_concurrency)
+        self._semaphore = semaphore or asyncio.Semaphore(settings.model_max_concurrency)
         index = [
             {
                 "article_id": chunk.article_id,
@@ -249,6 +250,7 @@ class SupportService:
                 language="unknown",
                 summary="The ticket is empty and needs more information.",
                 needs_human=True,
+                flags=["empty_body"],
                 search_queries_en=[],
             )
             self._log_request("triage_complete", started, False, 0, 0)
@@ -293,6 +295,15 @@ class SupportService:
             except (ModelError, TimeoutError):
                 logger.warning("triage_provider_fallback", extra={"event": "provider_fallback"})
                 break
+            except Exception as exc:
+                logger.warning(
+                    "triage_unexpected_model_fallback",
+                    extra={
+                        "event": "provider_fallback",
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                break
         if result is None:
             self.total_fallback_events += 1
             result = TriageDraft(
@@ -304,6 +315,11 @@ class SupportService:
                 needs_human=True,
                 search_queries_en=[],
             )
+        result.flags = []
+        if not ticket.body.strip():
+            result.flags.append("empty_body")
+        if prepared.truncated:
+            result.flags.append("truncated")
         if ACTION_REQUEST_RE.search(f"{ticket.subject}\n{ticket.body}"):
             result.needs_human = True
         if validated:
@@ -348,6 +364,20 @@ class SupportService:
         self, ticket: TicketRequest, triage_result: TriageDraft | None = None
     ) -> ReplyResponse:
         started = time.perf_counter()
+        try:
+            async with asyncio.timeout(self._settings.request_deadline_seconds):
+                return await self._reply_impl(ticket, triage_result)
+        except TimeoutError:
+            self.total_fallback_events += 1
+            logger.warning("reply_deadline_fallback", extra={"event": "reply_fallback"})
+            return await self._escalation_response(
+                PreparedTicket.from_ticket(ticket), started
+            )
+
+    async def _reply_impl(
+        self, ticket: TicketRequest, triage_result: TriageDraft | None = None
+    ) -> ReplyResponse:
+        started = time.perf_counter()
         prepared = PreparedTicket.from_ticket(ticket)
         original_query = f"{prepared.subject}\n{prepared.body}".strip()
         if not original_query:
@@ -378,6 +408,13 @@ class SupportService:
         except EmbeddingError:
             self.total_fallback_events += 1
             logger.warning("reply_retrieval_fallback", extra={"event": "retrieval_fallback"})
+            return await self._escalation_response(prepared, started)
+        except Exception as exc:
+            self.total_fallback_events += 1
+            logger.warning(
+                "reply_retrieval_unexpected_fallback",
+                extra={"event": "retrieval_fallback", "error_type": type(exc).__name__},
+            )
             return await self._escalation_response(prepared, started)
         embedding_tokens = sum(retrieval.embedding_tokens for retrieval in retrievals)
         self.total_embedding_tokens += embedding_tokens
@@ -511,6 +548,12 @@ class SupportService:
                 break
             except (ModelError, TimeoutError):
                 logger.warning("reply_provider_fallback", extra={"event": "reply_fallback"})
+                break
+            except Exception as exc:
+                logger.warning(
+                    "reply_unexpected_model_fallback",
+                    extra={"event": "reply_fallback", "error_type": type(exc).__name__},
+                )
                 break
         if not reply_validated or draft is None or response is None or not draft.answerable:
             self.total_fallback_events += 1

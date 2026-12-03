@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.embeddings import AzureOpenAIEmbeddingClient
+from app.language import detect_language
 from app.main import make_model_client, make_retriever
 from app.retrieval import Chunk, ReciprocalRankFusionRetriever, load_markdown_chunks
 from app.schemas import TicketRequest
@@ -73,12 +74,15 @@ async def calibrate_threshold(settings: Settings | None = None) -> str:
         raise ValueError(f"Development split references missing records: {len(missing)}")
 
     chunks: list[Chunk] = load_markdown_chunks(ROOT / "kb")
-    embedding_client = AzureOpenAIEmbeddingClient(app_settings)
-    retriever = make_retriever(app_settings, chunks, embedding_client)
+    semaphore = asyncio.Semaphore(app_settings.model_max_concurrency)
+    embedding_client = AzureOpenAIEmbeddingClient(app_settings, semaphore=semaphore)
+    retriever = make_retriever(app_settings, chunks, embedding_client, semaphore)
     if not isinstance(retriever, ReciprocalRankFusionRetriever):
         raise ValueError("Threshold calibration requires hybrid Azure retrieval")
     await retriever.initialize()
-    service = SupportService(make_model_client(app_settings), retriever, app_settings)
+    service = SupportService(
+        make_model_client(app_settings), retriever, app_settings, semaphore=semaphore
+    )
 
     rows: list[tuple[str, float, bool, str]] = []
     for ticket_id in sorted(dev_ids):
@@ -98,7 +102,10 @@ async def calibrate_threshold(settings: Settings | None = None) -> str:
             # Runtime requires every issue to clear the gate.
             score = min((result.confidence for result in issue_scores), default=0.0)
         label = labels[ticket_id]
-        rows.append((ticket_id, score, bool(label["expected_article_ids"]), label["language"]))
+        language = label.get("language") or detect_language(
+            f"{ticket.subject} {ticket.body}"
+        )
+        rows.append((ticket_id, score, bool(label["expected_article_ids"]), language))
 
     threshold, false_answers, false_escalations = select_threshold(rows)
     language_scores: dict[str, list[float]] = defaultdict(list)

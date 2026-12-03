@@ -46,6 +46,7 @@ class TriageResponse(BaseModel):
     language: str = Field(min_length=2, max_length=35)
     summary: str = Field(min_length=1, max_length=240)
     needs_human: bool = False
+    flags: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -71,6 +72,7 @@ class TriageResponse(BaseModel):
                 category for category in self.secondary_categories if category != self.category
             )
         )
+        self.flags = list(dict.fromkeys(flag for flag in self.flags if flag.strip()))
         return self
 
 

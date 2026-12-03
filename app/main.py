@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -47,6 +48,7 @@ def make_retriever(
     settings: Settings,
     chunks: list[Chunk],
     embedding_client: EmbeddingClient | None = None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> Retriever:
     lexical = HybridRetriever(chunks)
     backend = settings.retrieval_backend
@@ -59,7 +61,7 @@ def make_retriever(
     if backend == "lexical":
         return lexical
 
-    client = embedding_client or AzureOpenAIEmbeddingClient(settings)
+    client = embedding_client or AzureOpenAIEmbeddingClient(settings, semaphore=semaphore)
     vector = VectorRetriever(chunks, client)
     if backend == "hybrid_rrf":
         return ReciprocalRankFusionRetriever(lexical, vector)
@@ -125,9 +127,10 @@ def create_app(
     configure_logging()
     app_settings = settings or Settings()
     chunks = load_markdown_chunks(kb_dir)
-    retriever = make_retriever(app_settings, chunks)
+    model_semaphore = asyncio.Semaphore(app_settings.model_max_concurrency)
+    retriever = make_retriever(app_settings, chunks, semaphore=model_semaphore)
     client = model_client or make_model_client(app_settings)
-    service = SupportService(client, retriever, app_settings)
+    service = SupportService(client, retriever, app_settings, semaphore=model_semaphore)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -190,6 +193,7 @@ def create_app(
     app.state.support_service = service
     app.state.retriever = retriever
     app.state.settings = app_settings
+    app.state.model_semaphore = model_semaphore
 
     @app.get("/", include_in_schema=False)
     async def root() -> FileResponse:

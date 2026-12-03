@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -15,7 +16,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.embeddings import AzureOpenAIEmbeddingClient, EmbeddingClient
-from app.language import language_matches
+from app.language import detect_language, language_matches, normalize_language_code
 from app.logging_config import request_id_context
 from app.main import make_model_client, make_retriever
 from app.metrics import accuracy, hit_rate_at_k, per_class_metrics
@@ -345,10 +346,12 @@ async def run_evaluation(settings: Settings | None = None) -> str:
         raise ValueError("Additional holdout labels differ from the frozen split file")
 
     chunks = load_markdown_chunks(ROOT / "kb")
-    retriever = make_retriever(app_settings, chunks)
+    semaphore = asyncio.Semaphore(app_settings.model_max_concurrency)
+    retriever = make_retriever(app_settings, chunks, semaphore=semaphore)
     await retriever.initialize()
+    evaluation_top_k = max(5, app_settings.retrieval_top_k)
     model_client = make_model_client(app_settings)
-    service = SupportService(model_client, retriever, app_settings)
+    service = SupportService(model_client, retriever, app_settings, semaphore=semaphore)
     article_text: dict[str, str] = {}
     for chunk in chunks:
         article_text[chunk.article_id] = article_text.get(chunk.article_id, "") + " " + chunk.text
@@ -377,19 +380,23 @@ async def run_evaluation(settings: Settings | None = None) -> str:
                 if isinstance(retriever, ReciprocalRankFusionRetriever):
                     retrieval_responses.append(
                         await retriever.search_queries(
-                            [query], original_query, app_settings.retrieval_top_k
+                            [query], original_query, evaluation_top_k
                         )
                     )
                 else:
                     retrieval_responses.append(
-                        await retriever.search(query, app_settings.retrieval_top_k)
+                        await retriever.search(query, evaluation_top_k)
                     )
             article_scores: dict[str, float] = {}
+            retrieved_evidence: dict[str, list[str]] = {}
             for response in retrieval_responses:
                 for result in response.results:
                     article_scores[result.chunk.article_id] = max(
                         article_scores.get(result.chunk.article_id, float("-inf")),
                         result.score,
+                    )
+                    retrieved_evidence.setdefault(result.chunk.article_id, []).append(
+                        result.chunk.text
                     )
             retrieved_articles = sorted(
                 article_scores, key=article_scores.__getitem__, reverse=True
@@ -402,7 +409,12 @@ async def run_evaluation(settings: Settings | None = None) -> str:
                 predicted_category=triage.category.value,
                 actual_urgency=str(label["urgency"]),
                 predicted_urgency=triage.urgency.value,
-                language=str(label["language"]),
+                language=normalize_language_code(
+                    str(
+                        label.get("language")
+                        or detect_language(f"{ticket.subject} {ticket.body}")
+                    )
+                ),
                 expected_articles=expected_articles,
                 retrieved_articles=retrieved_articles,
                 expected_answerable=bool(expected_articles),
@@ -444,7 +456,14 @@ async def run_evaluation(settings: Settings | None = None) -> str:
                     article_id in known_article_ids for article_id in article_ids
                 )
                 supported, reason, judge_in, judge_out = await _judge_claim(
-                    model_client, clean_claim, article_ids, article_text
+                    model_client,
+                    clean_claim,
+                    article_ids,
+                    {
+                        article_id: "\n".join(retrieved_evidence[article_id])
+                        for article_id in article_ids
+                        if article_id in retrieved_evidence
+                    },
                 )
                 row.input_tokens += judge_in
                 row.output_tokens += judge_out
@@ -466,9 +485,9 @@ async def run_evaluation(settings: Settings | None = None) -> str:
                             "claim": redact_pii(clean_claim).text,
                             "article_ids": article_ids,
                             "evidence": {
-                                article_id: article_text[article_id]
+                                article_id: "\n".join(retrieved_evidence[article_id])
                                 for article_id in article_ids
-                                if article_id in article_text
+                                if article_id in retrieved_evidence
                             },
                             "judge_supported": supported,
                             "judge_reason": reason,
@@ -476,7 +495,9 @@ async def run_evaluation(settings: Settings | None = None) -> str:
                         }
                     )
                 if not article_ids or any(
-                    article_id not in known_article_ids for article_id in article_ids
+                    article_id not in known_article_ids
+                    or article_id not in retrieved_evidence
+                    for article_id in article_ids
                 ):
                     row.failures.append("citation validation")
             if (
@@ -633,7 +654,8 @@ Judge deployment: `{app_settings.azure_judge_deployment or app_settings.model_na
 Prompt version: `{PROMPT_VERSION}`  
 Retrieval mode: `{type(retriever).__name__}`  
 Threshold: raw top cosine `>{app_settings.retrieval_confidence_threshold:.6f}`  
-Top-k chunks per query: {app_settings.retrieval_top_k}  
+Runtime chunks per query: {app_settings.retrieval_top_k}  
+Evaluation ranking depth: {evaluation_top_k}  
 Response cache: disabled for this run  
 Evaluation tickets: {len(rows)} ({development_count} development, {holdout_count} holdout)
 
