@@ -20,6 +20,15 @@ def test_default_runtime_uses_azure_chat_and_embedding_clients() -> None:
     assert isinstance(make_retriever(settings, chunks), ReciprocalRankFusionRetriever)
 
 
+def test_compose_defaults_to_azure_and_forwards_deployment_names() -> None:
+    compose = Path("docker-compose.yml").read_text(encoding="utf-8")
+
+    assert "MODEL_BACKEND: ${MODEL_BACKEND:-azure_openai}" in compose
+    assert "AZURE_CHAT_DEPLOYMENT:" in compose
+    assert "AZURE_EMBEDDING_DEPLOYMENT:" in compose
+    assert "MODEL_BACKEND:-local" not in compose
+
+
 def test_missing_azure_config_is_reported_without_preventing_health_startup() -> None:
     settings = Settings(_env_file=None)
 

@@ -1,4 +1,4 @@
-"""Provider-independent model client and offline implementation."""
+"""Provider-independent model client implementations."""
 
 from __future__ import annotations
 

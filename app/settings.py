@@ -16,9 +16,7 @@ class Settings(BaseSettings):
         populate_by_name=True,
     )
 
-    model_backend: Literal[
-        "local", "openai_compatible", "openrouter", "azure_openai"
-    ] = "azure_openai"
+    model_backend: Literal["openai_compatible", "openrouter", "azure_openai"] = "azure_openai"
     model_base_url: str = "https://openrouter.ai/api/v1"
     model_name: str = Field(
         default="openrouter/free",
@@ -98,9 +96,7 @@ class Settings(BaseSettings):
     def configuration_issues(self) -> tuple[str, ...]:
         """Return missing setting names without exposing configuration values."""
         missing: list[str] = []
-        if self.model_backend == "local":
-            missing.append("MODEL_BACKEND=azure_openai (local keyword triage is disabled)")
-        if self.model_backend in ("azure_openai", "local"):
+        if self.model_backend == "azure_openai":
             if not self.azure_openai_endpoint.strip():
                 missing.append("AZURE_OPENAI_ENDPOINT")
             if (
@@ -110,7 +106,7 @@ class Settings(BaseSettings):
                 missing.append("AZURE_OPENAI_API_KEY")
             if self.model_name.strip() in ("", "openrouter/free", "your-deployment-name"):
                 missing.append("AZURE_CHAT_DEPLOYMENT")
-        if self.model_backend in ("azure_openai", "local") or self.retrieval_backend in (
+        if self.model_backend == "azure_openai" or self.retrieval_backend in (
             "azure_vector",
             "hybrid_rrf",
         ):

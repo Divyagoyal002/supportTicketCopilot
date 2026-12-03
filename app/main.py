@@ -36,7 +36,7 @@ UI_FILE = Path(__file__).resolve().parent / "templates" / "index.html"
 
 
 def make_model_client(settings: Settings) -> ModelClient:
-    if settings.model_backend in ("azure_openai", "local"):
+    if settings.model_backend == "azure_openai":
         return AzureOpenAIClient(settings)
     if settings.model_backend in ("openai_compatible", "openrouter"):
         return OpenAICompatibleClient(settings)
@@ -53,7 +53,7 @@ def make_retriever(
     if backend == "auto":
         backend = (
             "hybrid_rrf"
-            if settings.model_backend in ("azure_openai", "local")
+            if settings.model_backend == "azure_openai"
             else "lexical"
         )
     if backend == "lexical":

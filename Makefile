@@ -22,7 +22,7 @@ lint:
 	python -m ruff check .
 
 typecheck:
-	python -m mypy app
+	python -m mypy .
 
 check: lint typecheck test
 

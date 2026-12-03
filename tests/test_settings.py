@@ -14,6 +14,11 @@ def test_openrouter_requires_api_key() -> None:
         Settings(_env_file=None, model_backend="openrouter")
 
 
+def test_keyword_local_backend_is_not_a_runtime_option() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, model_backend="local")
+
+
 def test_azure_configuration_issues_are_reported_without_blocking_startup() -> None:
     settings = Settings(_env_file=None, model_backend="azure_openai")
 
