@@ -82,17 +82,24 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             response.headers["X-Request-ID"] = request_id
             route = request.scope.get("route")
-            logger.log(
-                logging.ERROR if response.status_code >= 500 else logging.INFO,
-                "http_request_complete",
-                extra={
-                    "event": "http_request_complete",
-                    "method": request.method,
-                    "route": getattr(route, "path", "unmatched"),
-                    "status_code": response.status_code,
-                    "latency_ms": round((time.perf_counter() - started) * 1000, 2),
-                },
+            route_path = getattr(route, "path", "unmatched")
+            is_successful_health_probe = (
+                request.method == "GET"
+                and route_path == "/health"
+                and 200 <= response.status_code < 400
             )
+            if not is_successful_health_probe:
+                logger.log(
+                    logging.ERROR if response.status_code >= 500 else logging.INFO,
+                    "http_request_complete",
+                    extra={
+                        "event": "http_request_complete",
+                        "method": request.method,
+                        "route": route_path,
+                        "status_code": response.status_code,
+                        "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                    },
+                )
             return response
         except Exception as exc:
             # Provider exception text can contain ticket content, so log only its type.
