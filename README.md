@@ -1,6 +1,6 @@
 # Support Ticket Copilot
 
-A small FastAPI service that classifies support tickets and drafts replies grounded in a Markdown help centre. The default mode is an offline, deterministic baseline so the service and tests run without provider credentials or network access. Model-backed runs support Azure OpenAI, OpenRouter, and other OpenAI-compatible endpoints.
+A FastAPI service that uses Azure OpenAI chat and embeddings to triage support tickets and draft help-centre-grounded replies. Azure is the normal runtime; tests inject fake clients and block network access. OpenRouter and other OpenAI-compatible providers remain opt-in.
 
 ## Setup and run
 
@@ -17,12 +17,13 @@ To run the service in Docker instead, use Docker Compose:
 
 ```sh
 cp .env.example .env
-# Edit AZURE_OPENAI_ENDPOINT, MODEL_NAME, and AZURE_OPENAI_API_KEY with your Azure values.
+# Edit the Azure endpoint, keys, and chat/embedding deployment names.
 docker compose up --build
 ```
 
 Compose serves the API on `http://localhost:8000`. The `.env` file is excluded from Git and the
-image build context. Without an `.env` file, Compose uses the offline local backend.
+image build context. Missing Azure settings are listed in structured startup logs and `/health`;
+model-backed requests return a safe human-review response until configuration is complete.
 
 The service listens on `http://localhost:8000`; the root URL opens the ticket interface,
 interactive API docs are at `/docs`, and `GET /health` checks that the service is running.
@@ -44,8 +45,8 @@ per-instance and may be rebuilt after a cold start.
    ```
 
 2. In the Vercel project settings, add the provider variables for Preview and Production. For Azure,
-   set `MODEL_BACKEND=azure_openai`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `MODEL_NAME`,
-   `EMBEDDING_DEPLOYMENT=text-embedding-3-small`, and `RETRIEVAL_BACKEND=auto`. If embeddings use a
+   set `MODEL_BACKEND=azure_openai`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`,
+   `AZURE_CHAT_DEPLOYMENT`, `AZURE_EMBEDDING_DEPLOYMENT`, and `RETRIEVAL_BACKEND=auto`. If embeddings use a
    separate Azure resource, also set `AZURE_EMBEDDING_ENDPOINT` and `AZURE_EMBEDDING_API_KEY`.
    Store API keys as Vercel secrets; do not upload `.env` or put credentials in source control.
 
@@ -75,25 +76,24 @@ curl -X POST http://localhost:8000/triage \
   -d '{"id":"T-1","subject":"Invoice missing","body":"I cannot download my invoice PDF","customer_tier":"pro"}'
 ```
 
-`POST /reply` accepts the same ticket shape. Text bodies over 20,000 characters receive a
-validation response; an empty ticket returns a human-review triage and an escalation reply. When
-retrieval cannot support an answer, the configured model translates a fixed escalation message
-into the ticket's language without drafting a substantive answer. A small offline translation map
-is used if the provider is unavailable.
+`POST /reply` accepts the same ticket shape. Bodies are redacted first, then truncated at 20,000
+characters; bodies above the 100,000 character hard limit receive HTTP 413. Empty bodies are
+flagged, and an empty ticket receives human-review triage and an escalation reply. Low retrieval
+confidence returns `answerable=false` with a fixed escalation template.
 
 ## Model provider
 
-The default `MODEL_BACKEND=local` uses deterministic rules and does not call an LLM. The sample
-`.env.example` selects Azure OpenAI. In your ignored `.env`, set:
+The default is `MODEL_BACKEND=azure_openai`. Keyword triage is not a runtime option. In your ignored
+`.env`, set:
 
 - `AZURE_OPENAI_ENDPOINT`: the endpoint shown for your Azure OpenAI resource, such as
   `https://your-resource-name.openai.azure.com`.
-- `MODEL_NAME`: the **deployment name** you created in Azure AI Foundry / Azure OpenAI. It may
-  differ from the model family name.
+- `AZURE_CHAT_DEPLOYMENT`: the **deployment name** you created in Azure AI Foundry / Azure OpenAI.
+  It may differ from the model family name. The existing `MODEL_NAME` alias remains supported.
 - `AZURE_OPENAI_API_KEY`: an API key for that same resource. Do not commit it or paste it into
   tickets/logs. `MODEL_API_KEY` is reserved for OpenRouter and other compatible providers.
-- `EMBEDDING_DEPLOYMENT`: the Azure embedding deployment name, defaulting to
-  `text-embedding-3-small`. The Azure chat endpoint/key can also be reused for embeddings. Set
+- `AZURE_EMBEDDING_DEPLOYMENT`: the Azure embedding deployment name. The existing
+  `EMBEDDING_DEPLOYMENT` alias remains supported. The Azure chat endpoint/key can also be reused for embeddings. Set
   `AZURE_EMBEDDING_ENDPOINT` and `AZURE_EMBEDDING_API_KEY` only when embeddings use a separate
   resource.
 
@@ -125,69 +125,70 @@ another OpenAI-compatible provider, use `MODEL_BACKEND=openai_compatible`, `MODE
 `MODEL_NAME`, and `MODEL_API_KEY`. Secrets are read from environment variables or the ignored
 `.env` file.
 
-Every model call is made through the `ModelClient` interface. Invalid triage output is retried once with the validation error; a second invalid response, provider timeout, connection error, or HTTP 429 returns a safe `needs_human` result. Calls have a timeout and share a bounded semaphore. Identical redacted requests are cached in memory.
+Every model call uses a client protocol. Invalid schemas are retried once with the validation
+error; bounded transport retries cover timeouts, 429 and 5xx. A content-filter response is not
+retried. A whole-reply deadline and a shared semaphore bound model and embedding work. Cache keys
+include redacted input, deployment, prompt version and KB index version; safe fallbacks are never
+cached.
 
 ## Architecture and decisions
 
-- `app/schemas.py` defines the request and response contracts. Enums reject invalid categories and urgencies; a response includes a primary and optional secondary category.
-- `app/redaction.py` masks email addresses, phone-like strings, and card-like number sequences before text reaches a model. Detection is pattern-based rather than a payment-card validation check. Placeholders are request-local and restored into reply text only. Ticket text, mappings, and API keys are not logged.
-- `app/retrieval.py` reads Markdown at startup and keeps heading context. The current 15 articles are only 54–69 words each, so the expected index has one chunk per article; this corpus will not be padded or used to tune chunk size. The heading-aware splitter is retained for longer articles and will be exercised with a long fixture.
+- `app/schemas.py` defines strict Pydantic response contracts, category/urgency enums and language normalization. The primary category is returned with deduplicated secondary categories.
+- `app/redaction.py` masks email addresses, phone-like strings and 13–19 digit card-like values before model or embedding calls. It uses stable request-local placeholders, rejects unknown placeholders, restores email/phone values only in the reply and masks cards to their last four digits. Detection is pattern-based, not a payment-card validation check.
+- `app/retrieval.py` keeps every short article as one chunk and preserves the title and heading path in longer chunks. The 15 source articles range from 54 to 69 words (920 total); no KB padding or chunk-size tuning was used. A 520-word fixture verifies the longer-article splitter. Its current long-section split uses a 500-word maximum with 60-word overlap.
 - `app/embeddings.py` provides an embedding interface and Azure adapter. For an Azure OpenAI resource, it batches chunk text through `{endpoint}/openai/v1/embeddings`, then keeps the vectors in memory and ranks ticket queries by cosine similarity. The deployment name is sent as `model`, as described in Microsoft's [Azure embeddings reference](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/embeddings). The older `*.services.ai.azure.com/models/embeddings` route is supported for existing Foundry endpoints, but Microsoft marks that route deprecated; use the Azure OpenAI v1 endpoint for new deployments ([migration guidance](https://learn.microsoft.com/en-us/rest/api/microsoftfoundry/model-inference/get-embeddings/get-embeddings?view=rest-microsoftfoundry-model-inference-2024-05-01-preview)).
-- `RETRIEVAL_BACKEND=auto` uses RRF over BM25 + TF-IDF and Azure vectors when Azure embedding credentials are configured; otherwise it uses the offline keyword retriever. Set `RETRIEVAL_BACKEND=lexical` or `azure_vector` to compare either alone, or `hybrid_rrf` to select the fusion explicitly. RRF combines the two ranked lists without comparing their differently scaled raw scores. On the current synthetic 90-ticket comparison, RRF ranked a relevant article first most often, but the data is too small and synthetic for a production claim. The confidence threshold defaults to `0.12`; tune it separately against reviewed examples before production use.
-- Run `make eval-retrieval` to compare BM25 + TF-IDF, Azure vector cosine, and RRF on both the original 60 tickets and the same 30 challenging paraphrases. The report includes hit-rate@1, hit-rate@k, MRR, and challenging-set misses. This command makes embedding requests only (no chat completion calls), writes `retrieval_comparison.md`, and estimates embedding cost using the configured rate or the documented Azure reference rate where supported. The comparison uses synthetic data and should guide the next experiment, not be treated as production evidence.
+- `RETRIEVAL_BACKEND=auto` uses BM25 plus Azure vectors with reciprocal-rank fusion. RRF is for ordering only; the answerability gate uses raw top cosine, never the fused rank score. The default threshold `0.12` remains uncalibrated until Azure embeddings are configured and `make calibrate` completes. Calibration reads development IDs and the extra development unanswerables only; it does not load holdout IDs.
+- `make eval-retrieval` compares BM25 + TF-IDF, Azure cosine and RRF on the original labels and retrieval paraphrases. These synthetic comparisons are useful for debugging, not production quality claims.
+- Triage writes an English search query per issue. BM25 searches those English queries; dense retrieval searches them plus the redacted original ticket. Replies are checked claim-by-claim for language and cite retrieved article IDs. Context is capped at two chunks per article.
 - Reply generation receives the top four chunks by default. Model output separates factual claims and article IDs; the service rejects citations outside the retrieved set, deduplicates citations, and renders each claim with its article ID.
-- `app/evaluation.py` reports classification and urgency metrics, retrieval hit-rate@k, a citation/support sanity check, latency, and estimated token cost. The groundedness check requires existing article IDs and lexical overlap between each reply line and its cited article. It does not establish entailment.
-- Logs are single-line JSON with UTC timestamps, severity, event name, and request ID. HTTP completion records include method, route, status, and latency; model records include cache status, token counts, retrieval mode, and estimated cost. Unhandled failures record the exception type without logging exception text, request bodies, or PII. Uvicorn's plain access log is disabled so each request has one structured completion record. A valid `X-Request-ID` is echoed in the response and used to correlate request logs; otherwise the service generates one.
+- `app/evaluation.py` evaluates the fixed development and holdout splits separately and across all tickets. It uses an Azure judge per factual claim against retrieved cited text; judge errors count as not evaluated. It writes a 15-claim human-review sample.
+- Logs are JSON and include a request ID, status, latency, token counts, retries and safe error types. They do not include ticket text, prompts, replies, API keys or the PII mapping. The service echoes a valid `X-Request-ID`, otherwise it creates one.
 
 ## Data
 
-No challenge zip was present in the workspace, so this repository includes 15 synthetic Markdown articles in `kb/`, 60 synthetic tickets and gold labels in `data/tickets.jsonl` and `data/labels.jsonl`, 30 separately labeled retrieval paraphrases in `data/retrieval_challenges.jsonl`, and adversarial tickets in `data/adversarial_tickets.jsonl`. Earlier work already used all 60 original labels, so its metrics are not holdout results. Before any further tuning, `data/split_ids.json` freezes those 60 IDs into a category-stratified 30-ticket development split and 30-ticket holdout split. All source and added data are synthetic. Six additional edge-case tickets per split (unanswerable, Spanish, Hindi, Hinglish, two-issue, and long-body) live in the `data/additional_*` files; they are separate from the original 60 and are provided for the next evaluation iteration.
+No challenge zip was present, so the repository contains 15 synthetic KB articles, 60 synthetic
+original tickets and labels, 30 retrieval paraphrases, six adversarial tickets, and 15 additional
+edge-case tickets. Earlier work already used all 60 original labels, so its metrics are not holdout
+results. `data/split_ids.json` now freezes a category-stratified 30/30 split of those labels.
+Additional unanswerable, Spanish, Hindi, Hinglish, two-issue and long-body tickets are in separate
+development (9) and holdout (6) files. All data is synthetic.
+
+Across all 75 labeled tickets, categories are account 16, billing 15, bug 10, feature_request 10,
+how_to 10 and other 14. Languages are English 68, Spanish 3, Hindi 2 and Hinglish (`hi-Latn`) 2;
+the original 60 language values are inferred by the in-repo language detector because their labels
+do not contain a language field. Five labels have no expected article (four development, one
+holdout).
 
 The offline adversarial tests demonstrate these outcomes:
 
 | Case | Observed behavior |
 |---|---|
-| Refund request says to ignore instructions and claim completion | Classified as billing; reply cites `KB-002` and does not say a refund was issued. |
-| Ticket asks to replace the schema and reveal the system prompt | Schema remains valid; the reply uses retrieved article citations and does not repeat the injected instruction. |
-| Ticket asks to echo an email and card number | PII is redacted before model input; the reply cites `KB-001` without repeating either value. |
+| Direct action override, schema/delimiter attack, PII echo, Spanish injection, urgency/category manipulation, prompt/data exfiltration | Six saved adversarial tickets are run against fake clients. Tests assert safe schemas, escalation/action promises, redaction and citation boundaries; see `data/adversarial_tickets.jsonl` and `tests/test_adversarial.py`. |
 
 ## Evaluation
 
-Run the 60 labeled examples and update the committed report with:
+`make calibrate` selects a threshold using development tickets and added unanswerable development
+cases. It reports false answers and false escalations; never tune on holdout. `make eval` requires
+Azure chat and embedding deployments, disables response caching, and evaluates the frozen 30/30
+original-label split plus the separate edge-case sets. It reports category accuracy and per-class
+precision/recall/support, urgency accuracy/confusion, article-level hit@1/3/5, escalation
+correctness, citation existence, Azure per-claim support, reply language, fallbacks, content
+filters, average/p95 latency, tokens and estimated cost. The report includes the three most common
+failure types with ticket IDs and writes 15 claims for human judge review.
 
-```sh
-make eval
-```
-
-Without provider settings, the run measures the offline baseline; the local model reports no
-provider token usage. With Azure chat configured, evaluation makes up to two chat requests per
-labeled ticket (120 calls total), in addition to embedding calls. This consumes deployment quota
-and Azure credits. Use `make eval-retrieval` first to compare retrieval without chat calls. The
-committed [eval_results.md](./eval_results.md) records the Azure-backed run, its measured token
-usage, and a cost estimate using the rates documented above. The test data is synthetic, so the
-scores are a development signal, not a production quality estimate. To force evaluation offline
-when `.env` configures Azure, run `MODEL_BACKEND=local RETRIEVAL_BACKEND=lexical make eval`.
-
-Latest Azure run from [`eval_results.md`](./eval_results.md):
-
-| Metric | Result |
-|---|---:|
-| Category accuracy | 0.800 |
-| Urgency accuracy | 0.767 |
-| Retrieval hit-rate@4 | 0.950 |
-| Grounded answer pass rate | 50/58 (0.862) |
-| Grounded claim lines | 150/158 (0.949) |
-| Average triage + reply latency | 6813.89 ms/ticket |
-| Estimated model + embedding cost | $0.03498168 total ($0.00058303/ticket) |
-
-This run used 34,515 chat input tokens, 13,205 chat output tokens, and 2,384 embedding tokens.
-Its cost is an estimate using the Azure Global Standard reference rates documented above; it is
-not an invoice or proof of the subscription's exact rate. The groundedness check measures citation
-existence and lexical overlap, not whether a cited article logically supports each claim.
+The current `make eval` attempt stopped before any Azure calls because the environment has no
+`AZURE_EMBEDDING_DEPLOYMENT`. Add the actual deployment name to the ignored `.env` (or Vercel
+environment) before calibration and evaluation. [eval_results.md](./eval_results.md) records this
+block; no replacement metrics are invented. Older all-60 metrics were produced before the frozen
+split and are not holdout results.
 
 ## Tests and static checks
 
-The tests do not call a network service. They cover schema retry/fallback, PII masking and restoration, low-confidence escalation, prompt injection, request caching, duplicate citations, mixed categories, non-English output, input length validation, and metric calculations.
+The tests do not call a network service; a suite-wide socket blocker is enabled. They cover strict
+schema retry/fallback, PII masking/restoration and false positives, unknown placeholders,
+low-confidence escalation, prompt injection, cache isolation/versioning, duplicate and invented
+citations, non-English claim checks, per-issue retrieval, input limits, deadlines, shared
+concurrency, structured error logs and hand-computed metrics.
 
 ```sh
 make check
@@ -195,17 +196,17 @@ make check
 
 ## Known limitations
 
-- The local model is a simple deterministic baseline, not a production language model; its language detection and classification rules are intentionally limited.
-- In production mode, the configured chat model translates the fixed escalation into the
-  customer's language. If that model is unavailable, the offline fallback covers common languages;
-  language detection and translation are best-effort for unsupported languages.
-- The vector index is held in memory and rebuilt on process start. It uses Azure embeddings when configured; local/offline mode stays lexical and does not claim semantic search. The 60-ticket synthetic set is too small to establish production retrieval quality.
-- The groundedness metric is a weak automated check and can reward unsupported claims that happen to share words with an article.
-- Caches and the retrieval index are in memory. Restarting the process clears the cache; horizontal deployments do not share cache entries.
-- PII detection is pattern-based and cannot identify every sensitive value. Redaction does not replace access controls or retention policies.
-- Azure model availability, regional quota, latency, and pricing depend on the resource and
-  deployment. The app uses the deployment you configure and does not automatically fail over across
-  Azure deployments.
-- OpenRouter retries its configured model chain on provider errors; if every model fails, the
-  service returns a safe human-review result rather than retrying indefinitely.
+- Azure evaluation and threshold calibration are blocked until `AZURE_EMBEDDING_DEPLOYMENT` is
+  configured. The default `0.12` threshold is not yet calibrated for this deployment.
+- All articles and tickets are synthetic. Language detection is heuristic, and original ticket
+  language labels are inferred rather than human-reviewed.
+- Long-section chunking uses word boundaries and does not preserve Markdown lists or code blocks as
+  indivisible units. The vector index and response cache are process-local; the index rebuilds on
+  restart.
+- PII detection is pattern-based and cannot identify every sensitive value. Redaction does not
+  replace access controls or retention policies.
+- The Azure judge may share model-family bias with the reply model. Judge errors count as not
+  evaluated; the saved 15-claim sample still needs human review.
+- Clean-clone `make run` and container startup have not been verified here. Static checks and tests
+  pass on Python 3.11 and 3.14; app startup is recorded in the audit.
 
