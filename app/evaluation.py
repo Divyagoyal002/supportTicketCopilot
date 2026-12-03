@@ -19,7 +19,7 @@ from app.language import language_matches
 from app.logging_config import request_id_context
 from app.main import make_model_client, make_retriever
 from app.metrics import accuracy, hit_rate_at_k, per_class_metrics
-from app.models import ModelClient, ModelError
+from app.models import PROMPT_VERSION, ModelClient, ModelError
 from app.redaction import redact_pii
 from app.retrieval import (
     HybridRetriever,
@@ -36,9 +36,6 @@ from app.settings import Settings
 
 ROOT = Path(__file__).resolve().parent.parent
 CITATION_RE = re.compile(r"\[(KB-\d{3})\]")
-PROMPT_VERSION = "support-copilot-azure-v1"
-
-
 class ClaimJudgment(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

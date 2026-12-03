@@ -14,6 +14,7 @@ from app.retries import retry_delay
 from app.settings import Settings
 
 Task = Literal["triage", "reply", "escalation", "judge"]
+PROMPT_VERSION = "support-copilot-v1"
 logger = logging.getLogger(__name__)
 
 
@@ -143,7 +144,14 @@ class OpenAICompatibleClient:
         if self._settings.model_backend == "openrouter":
             body["models"] = [self._settings.model_name, *self._settings.fallback_model_ids]
         else:
-            body["model"] = self._settings.model_name
+            judge_deployment = self._settings.azure_judge_deployment.strip()
+            body["model"] = (
+                judge_deployment
+                if task == "judge"
+                and self._settings.model_backend == "azure_openai"
+                and judge_deployment
+                else self._settings.model_name
+            )
         try:
             async with asyncio.timeout(self._settings.request_deadline_seconds):
                 for attempt in range(3):

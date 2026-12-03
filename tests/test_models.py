@@ -86,6 +86,33 @@ async def test_azure_openai_uses_resource_endpoint_api_key_and_deployment() -> N
     assert result.content == '{"ok":true}'
 
 
+async def test_azure_judge_uses_optional_judge_deployment() -> None:
+    seen: dict[str, object] = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"supported":true,"reason":"yes"}'}}]},
+        )
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="azure_openai",
+        azure_openai_endpoint="https://example-resource.openai.azure.com",
+        azure_openai_api_key="test-key",
+        model_name="chat-deployment",
+        azure_judge_deployment="judge-deployment",
+    )
+    await AzureOpenAIClient(settings, transport=httpx.MockTransport(handler)).complete(
+        "judge", {"claim": "A claim", "cited_article_text": {"KB-001": "Evidence"}}
+    )
+
+    body = seen["body"]
+    assert isinstance(body, dict)
+    assert body["model"] == "judge-deployment"
+
+
 async def test_triage_prompt_keeps_unrelated_shipping_out_of_saas_categories() -> None:
     seen: dict[str, object] = {}
 

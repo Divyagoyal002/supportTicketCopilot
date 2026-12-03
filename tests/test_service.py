@@ -12,6 +12,7 @@ from app.service import (
     ESCALATION_TEXT,
     SPANISH_ESCALATION_TEXT,
     PreparedTicket,
+    RequestCache,
     SupportService,
 )
 from app.settings import Settings
@@ -264,6 +265,20 @@ async def test_identical_triage_request_hits_cache() -> None:
     await service.triage(ticket)
 
     assert model.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cache_entries_do_not_cross_deployment_or_prompt_versions() -> None:
+    first = RequestCache(60, 10, {"deployment": "chat-a", "prompt": "v1"})
+    other_deployment = RequestCache(60, 10, {"deployment": "chat-b", "prompt": "v1"})
+    other_prompt = RequestCache(60, 10, {"deployment": "chat-a", "prompt": "v2"})
+    payload = {"subject": "Invoice", "body": "Where is the PDF?"}
+
+    await first.set("triage", payload, "cached")
+
+    assert await first.get("triage", payload) == "cached"
+    assert await other_deployment.get("triage", payload) is None
+    assert await other_prompt.get("triage", payload) is None
 
 
 @pytest.mark.asyncio

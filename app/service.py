@@ -20,7 +20,14 @@ from app.language import (
     escalation_for_language,
     language_matches,
 )
-from app.models import ModelClient, ModelContentFilterError, ModelError, ModelResult, Task
+from app.models import (
+    PROMPT_VERSION,
+    ModelClient,
+    ModelContentFilterError,
+    ModelError,
+    ModelResult,
+    Task,
+)
 from app.redaction import redact_pii, restore_pii
 from app.retrieval import ReciprocalRankFusionRetriever, Retriever, SearchResult
 from app.schemas import (
@@ -86,21 +93,36 @@ class PreparedTicket:
 
 
 class RequestCache:
-    def __init__(self, ttl_seconds: int, max_entries: int) -> None:
+    def __init__(
+        self,
+        ttl_seconds: int,
+        max_entries: int,
+        cache_context: dict[str, str] | None = None,
+    ) -> None:
         self._ttl = ttl_seconds
         self._max_entries = max_entries
+        self._cache_context = cache_context or {}
         self._items: dict[str, tuple[float, str]] = {}
         self._lock = asyncio.Lock()
 
     @staticmethod
-    def _key(operation: str, payload: dict[str, object]) -> str:
-        material = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    def _key(
+        operation: str,
+        payload: dict[str, object],
+        cache_context: dict[str, str] | None = None,
+    ) -> str:
+        material = json.dumps(
+            {"context": cache_context or {}, "payload": payload},
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         return hashlib.sha256(f"{operation}:{material}".encode()).hexdigest()
 
     async def get(self, operation: str, payload: dict[str, object]) -> str | None:
         if self._ttl == 0:
             return None
-        key = self._key(operation, payload)
+        key = self._key(operation, payload, self._cache_context)
         async with self._lock:
             item = self._items.get(key)
             if item is None:
@@ -114,7 +136,7 @@ class RequestCache:
     async def set(self, operation: str, payload: dict[str, object], value: str) -> None:
         if self._ttl == 0:
             return
-        key = self._key(operation, payload)
+        key = self._key(operation, payload, self._cache_context)
         async with self._lock:
             expired = [
                 cache_key
@@ -140,7 +162,29 @@ class SupportService:
         self._retriever = retriever
         self._settings = settings
         self._semaphore = asyncio.Semaphore(settings.model_max_concurrency)
-        self._cache = RequestCache(settings.cache_ttl_seconds, settings.cache_max_entries)
+        index = [
+            {
+                "article_id": chunk.article_id,
+                "title": chunk.title,
+                "heading": chunk.heading,
+                "text": chunk.text,
+            }
+            for chunk in getattr(retriever, "chunks", [])
+        ]
+        index_version = hashlib.sha256(
+            json.dumps(index, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()
+        self._cache = RequestCache(
+            settings.cache_ttl_seconds,
+            settings.cache_max_entries,
+            {
+                "backend": settings.model_backend,
+                "chat_deployment": settings.model_name,
+                "embedding_deployment": settings.embedding_deployment,
+                "prompt_version": PROMPT_VERSION,
+                "index_version": index_version,
+            },
+        )
         self.total_input_tokens = 0
         self.total_output_tokens = 0
         self.total_embedding_tokens = 0
