@@ -71,6 +71,76 @@ application-level key, so configure Vercel Deployment Protection for a restricte
 authentication and rate limiting before sharing it publicly. Vercel's Python runtime currently
 defaults to Python 3.12, which satisfies this project's Python 3.11+ requirement.
 
+## Deploy to Azure Container Apps
+
+The repository's Dockerfile can be built and deployed to Azure Container Apps. Install Azure CLI,
+sign in, and select the intended subscription:
+
+```sh
+az login
+az account set --subscription "<subscription-name-or-id>"
+bash scripts/deploy_azure.sh
+```
+
+The script defaults to resource group `rg-support-ticket-copilot`, app
+`support-ticket-copilot`, environment `support-ticket-copilot-env`, and region `centralindia`.
+Override these with `AZURE_RESOURCE_GROUP`, `AZURE_CONTAINER_APP_NAME`,
+`AZURE_CONTAINER_APPS_ENVIRONMENT`, and `AZURE_LOCATION` before running the script. The Azure CLI
+builds the local Dockerfile and creates or reuses the resource group, Container Apps environment,
+Log Analytics workspace, and container registry. See Microsoft's
+[`az containerapp up` deployment guide](https://learn.microsoft.com/en-us/azure/container-apps/containerapp-up).
+
+After the script prints the public URL, open the Container App in Azure Portal and configure
+**Environment variables and secrets**. Add `azure-openai-api-key` as a secret, then set
+`AZURE_OPENAI_API_KEY` to that secret reference. Set `AZURE_OPENAI_ENDPOINT`,
+`AZURE_CHAT_DEPLOYMENT`, `AZURE_EMBEDDING_DEPLOYMENT`, and `RETRIEVAL_BACKEND=auto` as environment
+variables. If embeddings use another resource, add its key as a separate secret and configure
+`AZURE_EMBEDDING_ENDPOINT` and `AZURE_EMBEDDING_API_KEY`. Set the three `COST_PER_MILLION_*` values
+to the rates for the deployed models. Never put credentials in this script or the repository.
+The app remains degraded until its required settings are present. Verify `/health`, `/`, and `/docs`
+after saving the settings.
+
+### GitHub Actions deployment
+
+`.github/workflows/ci.yml` runs `make check` and builds the Docker image on pull requests and pushes
+to `main`. `.github/workflows/cd.yml` runs only after CI succeeds for a push to `main` (or when
+manually started from the `main` branch). It builds a `linux/amd64` image tagged with the commit
+SHA, pushes it to Azure Container Registry, updates the Container App, and checks `/health`, `/`,
+and `/docs`. The workflow keeps the Container App's model settings and secrets unchanged.
+
+Configure the `supportTicketCopilot` GitHub repository with these Actions secrets:
+
+- `AZURE_CLIENT_ID`
+- `AZURE_TENANT_ID`
+- `AZURE_SUBSCRIPTION_ID`
+
+These identify a service principal configured for GitHub Actions OIDC; no client secret is stored
+in GitHub. If reusing the HR Assistant deployment identity, add a federated credential for this
+repository as well: trust issuer `https://token.actions.githubusercontent.com`, audience
+`api://AzureADTokenExchange`, and the exact subject GitHub uses for this repository's `main` branch.
+GitHub can use name-based or immutable repository-ID subjects, so follow the current
+[Azure OIDC setup guide](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect)
+and check the subject shown in an authentication error rather than guessing it. Give the identity
+`AcrPush` on the registry and permission to update the Container App. Add these repository Actions
+variables:
+
+- `ACR_NAME`: registry name only, without `.azurecr.io` (the bootstrap script prints it when it can
+  read it from the Container App configuration).
+- `RESOURCE_GROUP`: the resource group containing the Container App and registry.
+- `CONTAINER_APP`: `support-ticket-copilot`, unless you overrode the bootstrap default.
+
+The registry must also be configured so the Container App can pull the image. Store the Azure OpenAI
+API key only in the Container App's Azure secret store, not in GitHub Actions variables or workflow
+files. Once the bootstrap and GitHub settings are ready, a successful push to `main` deploys the
+tested commit automatically. GitHub Actions can also run the CD workflow manually from the
+repository's Actions page.
+
+Container Apps Consumption has monthly free grants for a portion of compute and requests, but
+additional resources created for source builds (such as a registry and Log Analytics workspace)
+can incur charges. Review the subscription's cost analysis after deployment and remove the resource
+group when the demo is no longer needed. See Microsoft's
+[Container Apps billing guide](https://learn.microsoft.com/en-us/azure/container-apps/billing).
+
 Example request:
 
 ```sh
