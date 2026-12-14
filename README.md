@@ -228,7 +228,7 @@ cached.
 - `app/redaction.py` masks email addresses, phone-like strings and 13–19 digit card-like values before model or embedding calls. It uses stable request-local placeholders, rejects unknown placeholders, restores email/phone values only in the reply and masks cards to their last four digits. Detection is pattern-based, not a payment-card validation check.
 - `app/retrieval.py` keeps every short article as one chunk and preserves the title and heading path in longer chunks. The 15 source articles range from 54 to 69 words (920 total); no KB padding or chunk-size tuning was used. A 520-word fixture verifies the longer-article splitter. Its current long-section split uses a 500-word maximum with 60-word overlap.
 - `app/embeddings.py` provides an embedding interface and Azure adapter. For an Azure OpenAI resource, it batches chunk text through `{endpoint}/openai/v1/embeddings`, then keeps the vectors in memory and ranks ticket queries by cosine similarity. The deployment name is sent as `model`, as described in Microsoft's [Azure embeddings reference](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/embeddings). The older `*.services.ai.azure.com/models/embeddings` route is supported for existing Foundry endpoints, but Microsoft marks that route deprecated; use the Azure OpenAI v1 endpoint for new deployments ([migration guidance](https://learn.microsoft.com/en-us/rest/api/microsoftfoundry/model-inference/get-embeddings/get-embeddings?view=rest-microsoftfoundry-model-inference-2024-05-01-preview)).
-- `RETRIEVAL_BACKEND=auto` uses BM25 plus Azure vectors with reciprocal-rank fusion. RRF is for ordering only; the answerability gate uses raw top cosine, never the fused rank score. The runtime default threshold is `0.12`. The checked-in calibration report recommends `0.388124` from its development-only sweep, but it does not record the prompt version and has not been revalidated against the current prompt. Treat the threshold as provisional and recalibrate on development data before changing it; calibration must not use holdout IDs.
+- `RETRIEVAL_BACKEND=auto` uses BM25 plus Azure-generated vectors with reciprocal-rank fusion. The vectors are ranked by in-process cosine calculations over Python lists; this is not Azure AI Search. RRF orders results; answerability is gated using the minimum raw top-cosine score across the ticket's issue queries. The current threshold is `0.388193`, calibrated on the frozen development split for prompt `support-copilot-v3`; the report records zero false answers and five false escalations on that synthetic development data. The full evaluation still found false answers, so this threshold is a development calibration—not a guarantee.
 - `make eval-retrieval` compares BM25 + TF-IDF, Azure cosine and RRF on the original labels and retrieval paraphrases. These synthetic comparisons are useful for debugging, not production quality claims.
 - Triage writes an English search query per issue. BM25 searches those English queries; dense retrieval searches them plus the redacted original ticket. Replies are checked claim-by-claim for language and cite retrieved article IDs. Context is capped at two chunks per article.
 - Reply generation receives the top four chunks by default. Model output separates factual claims and article IDs; the service rejects citations outside the retrieved set, deduplicates citations, and renders each claim with its article ID.
@@ -265,23 +265,25 @@ and holdout splits plus the edge-case sets, and reports category/urgency metrics
 hit@1/3/5, escalation correctness, citation existence, per-claim Azure judge support, reply
 language, fallbacks, content filters, average/p95 latency, tokens, and estimated cost.
 
-### Recorded full evaluation
+### Latest full evaluation
 
-The latest committed end-to-end report is from **2026-12-03**, using prompt version `support-copilot-v1`
-and threshold `0.12`. It predates the current prompt and latest Azure deployment, so these are
-historical development signals, not current deployed performance:
+Run on **2026-12-14** against the current Azure deployments, prompt version `support-copilot-v3`, and
+the frozen development/holdout split. The 75 tickets include the 60 original synthetic labels and
+15 synthetic edge cases. The threshold was calibrated using development data only:
 
-| Split | Tickets | Category accuracy | Urgency accuracy | Retrieval hit@1 | Reply language match | Estimated cost/ticket |
-|---|---:|---:|---:|---:|---:|---:|
-| Development | 39 | 0.795 | 0.821 | 0.914 | 0.974 | $0.001675 |
-| Holdout | 36 | 0.806 | 0.667 | 0.886 | 0.972 | $0.001711 |
-| All | 75 | 0.800 | 0.747 | 0.900 | 0.973 | $0.001692 |
+| Split | Tickets | Category accuracy | Urgency accuracy | Retrieval hit@1 | Escalation correctness | Claim support (judge) | Reply language match | Estimated cost/ticket |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Development | 39 | 0.795 | 0.821 | 0.914 | 0.795 | 75/75 | 114/114 | $0.001212 |
+| Holdout | 36 | 0.806 | 0.639 | 0.914 | 0.889 | 74/74 | 110/110 | $0.001366 |
+| All | 75 | 0.800 | 0.733 | 0.914 | 0.840 | 149/149 | 224/224 | $0.001286 |
 
-Important limitation: that run recorded 72 fallback events across 75 tickets, and its citation and
-claim-support metrics had a `0/0` denominator. Groundedness therefore was **not demonstrated** by
-that run. See [eval_results.md](./eval_results.md) for the full report. A new full evaluation has
-not yet been run against the current prompt/deployment; do not present this historical table as a
-current quality result.
+The judge marked all evaluated claims as supported and all citations existed in the retrieved set;
+this is an automated judge result, not independent human verification. The main measured weaknesses
+are urgency accuracy (0.639 holdout), category `other` recall (0.000 holdout), and 12 incorrect
+answerability/escalation decisions across the 75 examples. Three model fallback events occurred.
+The results are synthetic development evidence, not production quality estimates. Full per-class
+metrics, confusion matrices, ticket IDs for the common errors, cost assumptions, and the 15-claim
+human-review sample are in [eval_results.md](./eval_results.md).
 
 ### Retrieval comparison
 
@@ -290,15 +292,14 @@ paraphrases. On the combined 90-ticket set:
 
 | Method | Hit@1 | Hit@4 | MRR |
 |---|---:|---:|---:|
-| BM25 + TF-IDF | 0.800 | 0.967 | 0.873 |
-| Azure embedding cosine | 0.889 | 0.967 | 0.921 |
-| BM25 + Azure embeddings with RRF | 0.900 | 0.967 | 0.928 |
+| BM25 + TF-IDF | 0.878 | 0.967 | 0.916 |
+| Azure embedding cosine | 0.900 | 0.989 | 0.936 |
+| BM25 + Azure embeddings with RRF | 0.922 | 0.967 | 0.942 |
 
 These are synthetic retrieval results, not an independent production estimate. See
-[retrieval_comparison.md](./retrieval_comparison.md) for the per-set comparison and misses. The
-2026-12-03 development calibration report recommends raw cosine `0.388124`, with zero false answers
-and four false escalations on its synthetic development set; it must be recalibrated after prompt
-changes before being treated as the current threshold.
+[retrieval_comparison.md](./retrieval_comparison.md) for per-set results and ranking disagreements.
+The current development calibration and threshold sweep are recorded in
+[retrieval_calibration.md](./retrieval_calibration.md).
 
 ## Tests and static checks
 
@@ -314,11 +315,12 @@ make check
 
 ## Known limitations
 
-- The full evaluation report is historical and groundedness was not measured in that run (zero
-  claims reached the judge). Re-run `make eval` with the current prompt and Azure deployments.
-- Runtime uses the `0.12` default confidence threshold; the older development calibration suggests
-  `0.388124`, but that value has not been revalidated for the current prompt. Keep the limitation
-  visible until a fresh development calibration and evaluation are recorded.
+- Evaluation metrics are from synthetic data. The judge marked all 149 evaluated claims supported,
+  but a human still needs to inspect the saved 15-claim sample; model-judge agreement is not proof
+  of factual correctness.
+- The calibrated `0.388193` threshold produced 12 answerability/escalation errors in the 75-ticket
+  evaluation, including false answers for some out-of-KB cases. Improve out-of-KB calibration and
+  expand reviewed examples before using this as a production quality claim.
 - All articles and tickets are synthetic. Language detection is heuristic, and original ticket
   language labels are inferred rather than human-reviewed.
 - Long-section chunking uses word boundaries and does not preserve Markdown lists or code blocks as

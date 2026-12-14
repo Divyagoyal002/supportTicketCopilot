@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     request_deadline_seconds: float = Field(default=45.0, gt=0, le=300)
     model_max_concurrency: int = Field(default=8, ge=1, le=100)
     retrieval_top_k: int = Field(default=4, ge=1, le=20)
-    retrieval_confidence_threshold: float = Field(default=0.12, ge=0, le=1)
+    retrieval_confidence_threshold: float = Field(default=0.388193, ge=0, le=1)
     cache_ttl_seconds: int = Field(default=300, ge=0, le=86_400)
     cache_max_entries: int = Field(default=512, ge=1, le=10_000)
     cost_per_million_input_tokens_usd: float = Field(default=0.0, ge=0)
