@@ -2,6 +2,20 @@
 
 A FastAPI service that uses Azure OpenAI chat and embeddings to triage support tickets and draft help-centre-grounded replies. Azure is the normal runtime; tests inject fake clients and block network access. OpenRouter and other OpenAI-compatible providers remain opt-in.
 
+## Live demo
+
+The application is deployed on both Vercel and Azure Container Apps:
+
+- [Vercel demo](https://supportticketcopilot.vercel.app/)
+- [Azure Container Apps demo](https://support-ticket-copilot.calmground-84784063.northcentralus.azurecontainerapps.io/)
+- [Azure API documentation](https://support-ticket-copilot.calmground-84784063.northcentralus.azurecontainerapps.io/docs)
+
+The last pushed revision's GitHub CI and Azure CD workflows completed successfully. CD builds and
+pushes the image, updates the Azure app, then smoke-checks its health endpoint, home page, and API
+docs. Changes in this working tree still need their own CI/CD run after they are committed and
+pushed. The app drafts replies for agent review; it does not send replies or perform account or
+refund actions.
+
 ## Setup and run
 
 Python 3.11 or newer is required.
@@ -100,6 +114,10 @@ to the rates for the deployed models. Never put credentials in this script or th
 The app remains degraded until its required settings are present. Verify `/health`, `/`, and `/docs`
 after saving the settings.
 
+The currently deployed Azure instance is the public link above. It uses the existing Azure
+Container Apps environment and Azure OpenAI chat and embedding deployments; the GitHub Actions
+deployment described below has passed its deployment and smoke-check steps.
+
 ### GitHub Actions deployment
 
 `.github/workflows/ci.yml` runs `make check` and builds the Docker image on pull requests and pushes
@@ -114,15 +132,14 @@ Configure the `supportTicketCopilot` GitHub repository with these Actions secret
 - `AZURE_TENANT_ID`
 - `AZURE_SUBSCRIPTION_ID`
 
-These identify a service principal configured for GitHub Actions OIDC; no client secret is stored
-in GitHub. If reusing the HR Assistant deployment identity, add a federated credential for this
-repository as well: trust issuer `https://token.actions.githubusercontent.com`, audience
-`api://AzureADTokenExchange`, and the exact subject GitHub uses for this repository's `main` branch.
-GitHub can use name-based or immutable repository-ID subjects, so follow the current
-[Azure OIDC setup guide](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect)
-and check the subject shown in an authentication error rather than guessing it. Give the identity
-`AcrPush` on the registry and permission to update the Container App. Add these repository Actions
-variables:
+These identify a dedicated Entra application/service principal configured for GitHub Actions OIDC;
+no client secret is stored in GitHub. Its federated credential trusts the `main` branch of this
+repository, with issuer `https://token.actions.githubusercontent.com` and audience
+`api://AzureADTokenExchange`. GitHub supports name-based or immutable repository-ID subjects; follow
+the current [Azure OIDC setup guide](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect)
+and use the exact subject configured in Entra. The identity has `AcrPush` on the container registry
+and `Container Apps Contributor` on this app, rather than broad resource-group access. Add these
+repository Actions variables:
 
 - `ACR_NAME`: registry name only, without `.azurecr.io` (the bootstrap script prints it when it can
   read it from the Container App configuration).
@@ -207,10 +224,11 @@ cached.
 ## Architecture and decisions
 
 - `app/schemas.py` defines strict Pydantic response contracts, category/urgency enums and language normalization. The primary category is returned with deduplicated secondary categories.
+- `app/models.py` uses prompt version `support-copilot-v3`. Billing explicitly includes SaaS payment refunds and credit status; a physical retail return is `other` only when it is clearly unrelated to the SaaS product. A regression test protects this distinction.
 - `app/redaction.py` masks email addresses, phone-like strings and 13–19 digit card-like values before model or embedding calls. It uses stable request-local placeholders, rejects unknown placeholders, restores email/phone values only in the reply and masks cards to their last four digits. Detection is pattern-based, not a payment-card validation check.
 - `app/retrieval.py` keeps every short article as one chunk and preserves the title and heading path in longer chunks. The 15 source articles range from 54 to 69 words (920 total); no KB padding or chunk-size tuning was used. A 520-word fixture verifies the longer-article splitter. Its current long-section split uses a 500-word maximum with 60-word overlap.
 - `app/embeddings.py` provides an embedding interface and Azure adapter. For an Azure OpenAI resource, it batches chunk text through `{endpoint}/openai/v1/embeddings`, then keeps the vectors in memory and ranks ticket queries by cosine similarity. The deployment name is sent as `model`, as described in Microsoft's [Azure embeddings reference](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/embeddings). The older `*.services.ai.azure.com/models/embeddings` route is supported for existing Foundry endpoints, but Microsoft marks that route deprecated; use the Azure OpenAI v1 endpoint for new deployments ([migration guidance](https://learn.microsoft.com/en-us/rest/api/microsoftfoundry/model-inference/get-embeddings/get-embeddings?view=rest-microsoftfoundry-model-inference-2024-05-01-preview)).
-- `RETRIEVAL_BACKEND=auto` uses BM25 plus Azure vectors with reciprocal-rank fusion. RRF is for ordering only; the answerability gate uses raw top cosine, never the fused rank score. The default threshold `0.12` remains uncalibrated until Azure embeddings are configured and `make calibrate` completes. Calibration reads development IDs and the extra development unanswerables only; it does not load holdout IDs.
+- `RETRIEVAL_BACKEND=auto` uses BM25 plus Azure vectors with reciprocal-rank fusion. RRF is for ordering only; the answerability gate uses raw top cosine, never the fused rank score. The runtime default threshold is `0.12`. The checked-in calibration report recommends `0.388124` from its development-only sweep, but it does not record the prompt version and has not been revalidated against the current prompt. Treat the threshold as provisional and recalibrate on development data before changing it; calibration must not use holdout IDs.
 - `make eval-retrieval` compares BM25 + TF-IDF, Azure cosine and RRF on the original labels and retrieval paraphrases. These synthetic comparisons are useful for debugging, not production quality claims.
 - Triage writes an English search query per issue. BM25 searches those English queries; dense retrieval searches them plus the redacted original ticket. Replies are checked claim-by-claim for language and cite retrieved article IDs. Context is capped at two chunks per article.
 - Reply generation receives the top four chunks by default. Model output separates factual claims and article IDs; the service rejects citations outside the retrieved set, deduplicates citations, and renders each claim with its article ID.
@@ -240,20 +258,47 @@ The offline adversarial tests demonstrate these outcomes:
 
 ## Evaluation
 
-`make calibrate` selects a threshold using development tickets and added unanswerable development
-cases. It reports false answers and false escalations; never tune on holdout. `make eval` requires
-Azure chat and embedding deployments, disables response caching, and evaluates the frozen 30/30
-original-label split plus the separate edge-case sets. It reports category accuracy and per-class
-precision/recall/support, urgency accuracy/confusion, article-level hit@1/3/5, escalation
-correctness, citation existence, Azure per-claim support, reply language, fallbacks, content
-filters, average/p95 latency, tokens and estimated cost. The report includes the three most common
-failure types with ticket IDs and writes 15 claims for human judge review.
+`make calibrate` sweeps the development tickets and added unanswerable development cases, reporting
+false answers and false escalations; never tune on holdout. `make eval` calls the configured Azure
+chat and embedding deployments with response caching disabled. It evaluates the frozen development
+and holdout splits plus the edge-case sets, and reports category/urgency metrics, article-level
+hit@1/3/5, escalation correctness, citation existence, per-claim Azure judge support, reply
+language, fallbacks, content filters, average/p95 latency, tokens, and estimated cost.
 
-The current `make eval` attempt stopped before any Azure calls because the environment has no
-`AZURE_EMBEDDING_DEPLOYMENT`. Add the actual deployment name to the ignored `.env` (or Vercel
-environment) before calibration and evaluation. [eval_results.md](./eval_results.md) records this
-block; no replacement metrics are invented. Older all-60 metrics were produced before the frozen
-split and are not holdout results.
+### Recorded full evaluation
+
+The latest committed end-to-end report is from **2026-12-03**, using prompt version `support-copilot-v1`
+and threshold `0.12`. It predates the current prompt and latest Azure deployment, so these are
+historical development signals, not current deployed performance:
+
+| Split | Tickets | Category accuracy | Urgency accuracy | Retrieval hit@1 | Reply language match | Estimated cost/ticket |
+|---|---:|---:|---:|---:|---:|---:|
+| Development | 39 | 0.795 | 0.821 | 0.914 | 0.974 | $0.001675 |
+| Holdout | 36 | 0.806 | 0.667 | 0.886 | 0.972 | $0.001711 |
+| All | 75 | 0.800 | 0.747 | 0.900 | 0.973 | $0.001692 |
+
+Important limitation: that run recorded 72 fallback events across 75 tickets, and its citation and
+claim-support metrics had a `0/0` denominator. Groundedness therefore was **not demonstrated** by
+that run. See [eval_results.md](./eval_results.md) for the full report. A new full evaluation has
+not yet been run against the current prompt/deployment; do not present this historical table as a
+current quality result.
+
+### Retrieval comparison
+
+The latest committed synthetic retrieval comparison covers 60 original labels and 30 challenging
+paraphrases. On the combined 90-ticket set:
+
+| Method | Hit@1 | Hit@4 | MRR |
+|---|---:|---:|---:|
+| BM25 + TF-IDF | 0.800 | 0.967 | 0.873 |
+| Azure embedding cosine | 0.889 | 0.967 | 0.921 |
+| BM25 + Azure embeddings with RRF | 0.900 | 0.967 | 0.928 |
+
+These are synthetic retrieval results, not an independent production estimate. See
+[retrieval_comparison.md](./retrieval_comparison.md) for the per-set comparison and misses. The
+2026-12-03 development calibration report recommends raw cosine `0.388124`, with zero false answers
+and four false escalations on its synthetic development set; it must be recalibrated after prompt
+changes before being treated as the current threshold.
 
 ## Tests and static checks
 
@@ -269,8 +314,11 @@ make check
 
 ## Known limitations
 
-- Azure evaluation and threshold calibration are blocked until `AZURE_EMBEDDING_DEPLOYMENT` is
-  configured. The default `0.12` threshold is not yet calibrated for this deployment.
+- The full evaluation report is historical and groundedness was not measured in that run (zero
+  claims reached the judge). Re-run `make eval` with the current prompt and Azure deployments.
+- Runtime uses the `0.12` default confidence threshold; the older development calibration suggests
+  `0.388124`, but that value has not been revalidated for the current prompt. Keep the limitation
+  visible until a fresh development calibration and evaluation are recorded.
 - All articles and tickets are synthetic. Language detection is heuristic, and original ticket
   language labels are inferred rather than human-reviewed.
 - Long-section chunking uses word boundaries and does not preserve Markdown lists or code blocks as
@@ -280,6 +328,7 @@ make check
   replace access controls or retention policies.
 - The Azure judge may share model-family bias with the reply model. Judge errors count as not
   evaluated; the saved 15-claim sample still needs human review.
-- Clean-clone `make run` and container startup have not been verified here. Static checks and tests
-  pass on Python 3.11 and 3.14; app startup is recorded in the audit.
+- Azure deployment, CI, CD, and CD smoke checks have succeeded. CI runs static checks and offline
+  tests on Python 3.11; local static checks and tests were also run on Python 3.14. A clean-clone
+  `make run` has not been verified.
 
