@@ -92,10 +92,13 @@ jobs:
             "$health" \
             | jq --exit-status '.status == "ok"' > /dev/null
 
-          curl --fail --silent --show-error \
+          homepage="$(curl --fail --silent --show-error \
             --retry 5 --retry-delay 5 --retry-all-errors \
-            "https://$fqdn/" \
-            | grep --quiet "Support Ticket Copilot"
+            "https://$fqdn/")"
+          if [[ "$homepage" != *"Support Ticket Copilot"* ]]; then
+            echo "The deployed homepage did not contain the expected app title." >&2
+            exit 1
+          fi
 
           curl --fail --silent --show-error \
             --retry 5 --retry-delay 5 --retry-all-errors \
