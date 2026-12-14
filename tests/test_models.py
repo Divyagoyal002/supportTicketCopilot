@@ -208,7 +208,7 @@ async def test_reply_prompt_explains_exact_claim_shape_and_schema_retry() -> Non
     )
 
 
-async def test_triage_prompt_keeps_unrelated_shipping_out_of_saas_categories() -> None:
+async def test_triage_prompt_distinguishes_refunds_from_unrelated_physical_orders() -> None:
     seen: dict[str, object] = {}
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -235,7 +235,11 @@ async def test_triage_prompt_keeps_unrelated_shipping_out_of_saas_categories() -
     assert isinstance(messages, list)
     system = messages[0]["content"]
     assert isinstance(system, str)
-    assert "physical orders, shipments, delivery" in system
+    assert "refund eligibility" in system
+    assert "refund or credit status" in system
+    assert "even if the customer mentions returning an item" in system
+    assert "only when the customer clearly indicates it is unrelated" in system
+    assert "physical retail order, return, shipment, delivery" in system
     assert "Do not force an unrelated request into billing or account" in system
 
 

@@ -15,7 +15,7 @@ from app.retries import retry_delay
 from app.settings import Settings
 
 Task = Literal["triage", "reply", "escalation", "judge"]
-PROMPT_VERSION = "support-copilot-v2"
+PROMPT_VERSION = "support-copilot-v3"
 logger = logging.getLogger(__name__)
 
 REPLY_JSON_SCHEMA: dict[str, object] = {
@@ -111,12 +111,17 @@ class OpenAICompatibleClient:
         )
         if task == "triage":
             system += (
-                " Classify the ticket. Use billing only for the SaaS product's invoices, "
-                "subscriptions, plans, or charges; use account for access to this SaaS product; "
+                " Classify the ticket. Use billing for financial issues tied to this SaaS product, "
+                "including invoices, subscriptions, plan or payment charges, refund eligibility, "
+                "and refund or credit status. A refund or credit for a payment to this SaaS "
+                "product is billing even if the customer mentions returning an item. Use other "
+                "for a physical retail order, return, shipment, delivery, or "
+                "package-tracking issue "
+                "only when the customer clearly indicates it is unrelated to this SaaS product. "
+                "Use account for access to this SaaS product; "
                 "use how_to for documented product instructions; use feature_request when asking "
-                "for a product capability not documented as available. Requests about physical "
-                "orders, shipments, delivery, or package tracking unrelated to this SaaS product "
-                "are other. Do not force an unrelated request into billing or account. Allowed "
+                "for a product capability not documented as available. Do not force an unrelated "
+                "request into billing or account. Allowed "
                 "categories: billing, bug, how_to, account, feature_request, other. Choose the "
                 "primary category for the issue blocking the customer most and put other issues "
                 "in secondary_categories. Urgency rubric: critical means outage, data loss, "
