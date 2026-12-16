@@ -16,6 +16,11 @@ docs. Changes in this working tree still need their own CI/CD run after they are
 pushed. The app drafts replies for agent review; it does not send replies or perform account or
 refund actions.
 
+For the handoff, use [the evidence capture checklist](./docs/EVIDENCE_CAPTURE.md). The screenshots
+are supporting evidence, not a replacement for the evaluation report or a requirement in the
+original Support Ticket Copilot task. Capture them before removing Azure resources. Do not include
+secret values, environment-variable forms, or real customer data.
+
 ## Setup and run
 
 Python 3.11 or newer is required.
@@ -287,7 +292,7 @@ human-review sample are in [eval_results.md](./eval_results.md).
 
 ### Retrieval comparison
 
-The latest committed synthetic retrieval comparison covers 60 original labels and 30 challenging
+The current synthetic retrieval comparison covers 60 original labels and 30 challenging
 paraphrases. On the combined 90-ticket set:
 
 | Method | Hit@1 | Hit@4 | MRR |
